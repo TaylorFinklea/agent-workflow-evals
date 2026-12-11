@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "ledger_path": "~/.local/state/agent-ledger/ledger.jsonl",
+  "log_dir": "~/.local/state/agent-ledger/logs",
+  "split": { "window": 20, "cap": 12 },
+  "tiers": {
+    "advanced": {
+      "codex": { "model": "gpt-6.2-sol", "effort": "high" },
+      "claude": { "model": "opus", "effort": "medium" }
+    },
+    "standard": {
+      "codex": { "model": "gpt-6.2-sol", "effort": "medium" },
+      "claude": { "model": "sonnet", "effort": "high" }
+    },
+    "light": {
+      "codex": { "model": "gpt-6-luna", "effort": null },
+      "claude": { "model": "haiku", "effort": null }
+    }
+  },
+  "commands": {
+    "codex_worker": ["codex", "exec", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", "workspace-write", "-C", "{worktree}", "{assignment}"],
+    "ask": {
+      "luna": ["codex", "exec", "-m", "gpt-6-luna", "-s", "read-only", "-C", "{cwd}", "{prompt}"],
+      "haiku": ["claude", "-p", "--model", "haiku", "{prompt}"]
+    }
+  }
+}
