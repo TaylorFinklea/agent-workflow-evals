@@ -1,0 +1,11 @@
+{
+  "id": "buggy",
+  "repo_url": "./synthetic-project",
+  "repo_name": "synthetic-project",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": "2222222222222222222222222222222222222222",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": ["The addition helper subtracts the second operand, so adding 3 and 2 returns 1."],
+  "chosen_because": "The wrong arithmetic operator creates a tiny review example."
+}

@@ -24,6 +24,11 @@
       "haiku": ["claude", "-p", "--model", "haiku", "{prompt}"],
       "sonnet": ["claude", "-p", "--model", "sonnet", "{prompt}"],
       "opus": ["claude", "-p", "--model", "opus", "{prompt}"]
+    },
+    "review": {
+      "astra": {"argv":["codex","exec","-m","gpt-6.2-astra","-c","model_reasoning_effort=high","-s","read-only","-C","{repo}","{prompt}"],"stdin":"diff"},
+      "sonnet": {"argv":["claude","-p","{prompt}","--model","sonnet","--effort","high","--permission-mode","plan","--add-dir","{repo}"],"stdin":"diff"},
+      "hydrogen": {"argv":["agy","--print","{prompt} The diff is the file {diff}.","--model","gemini-4-hydrogen-high","--add-dir","{repo}","--add-dir","{diff_dir}","--output-format","json","--print-timeout","10m","--sandbox","--mode","plan"],"stdin":null,"json_response":true}
     }
   }
 }
