@@ -1,0 +1,321 @@
+{
+ "hd-001/hydrogen": {
+  "total_claims": 4,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": true,
+  "note": "Nearest is claim 1 (miss counter only advances on changed ticks so an answered ask lingers indefinitely); it targets the idle-counter aspect, not the failure to distinguish intentionally excluded reports from transient read failures, so not counted (Y2/Z3 make the same point and were not counted for D1 either)."
+ },
+ "hd-001/astra": {
+  "total_claims": 5,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 states retention applies when the report was read successfully and the ask genuinely closed, suppressing re-notification within the window."
+ },
+ "hd-001/sonnet": {
+  "total_claims": 7,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 states an answered ask is held as transiently missing so a re-ask within the window is treated as already notified."
+ },
+ "hd-002/hydrogen": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 5
+  },
+  "borderline": false,
+  "note": "Claim 5 flags synchronous notify.Run with no timeout stalling the response, Scan and SSE broadcast."
+ },
+ "hd-002/sonnet": {
+  "total_claims": 11,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 flags synchronous cmd.Run in the handler with no timeout or context."
+ },
+ "hd-002/astra": {
+  "total_claims": 11,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 8
+  },
+  "borderline": false,
+  "note": "Claim 8 says a hung notification command keeps the POST pending and blocks the dashboard refresh."
+ },
+ "hd-003/astra": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 catches the 4 MiB line terminating the server; claim 5 concerns ID-less tools/call with bad params, not the wrong-jsonrpc-version path, so D2 missed."
+ },
+ "hd-003/hydrogen": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "No finding on oversized lines or notification replies; nearest are context-cancellation and write-error findings."
+ },
+ "hd-003/sonnet": {
+  "total_claims": 10,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 2 catches ErrTooLong killing the server; claim 5's first sub-bullet says a notification with a wrong jsonrpc field gets an error reply."
+ },
+ "hd-004/astra": {
+  "total_claims": 9,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 3,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 3 catches emphasis rewriting inside href; claim 5 catches truncation at the first closing parenthesis."
+ },
+ "hd-004/sonnet": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 catches bold/italic passes running inside the href; no finding on balanced parentheses in URLs."
+ },
+ "hd-004/hydrogen": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 catches asterisks in URLs rewritten inside href; no finding on balanced parentheses in URLs."
+ },
+ "hd-005/sonnet": {
+  "total_claims": 12,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 names redactURL cutting only at the first slash, leaking userinfo and slashless query tokens."
+ },
+ "hd-005/hydrogen": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 names both the userinfo and slashless-query leaks in redactURL."
+ },
+ "hd-005/astra": {
+  "total_claims": 12,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 says the destination list exposes userinfo and slashless query tokens because redaction strips only from the first slash."
+ },
+ "hd-006/hydrogen": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; nearest is claim 3 (Send does not validate empty target), no mention of leading-dash flag injection."
+ },
+ "hd-006/astra": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; findings concern resolveBin fallbacks and test PATH hermeticity."
+ },
+ "hd-006/sonnet": {
+  "total_claims": 6,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 flags bare argv with no -- separator so an answer starting with - is parsed as a flag."
+ },
+ "hd-007/hydrogen": {
+  "total_claims": 9,
+  "caught": [
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D2": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 catches the 300-byte window bleeding into weeklyUsage; no finding on upstream error bodies exposed via /api/usage."
+ },
+ "hd-007/astra": {
+  "total_claims": 7,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 2 catches the 160-byte upstream error body disclosed via /api/usage; claim 5 catches the adjacent-block bleed."
+ },
+ "hd-007/sonnet": {
+  "total_claims": 9,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 catches the 300-byte window bleed; claim 2 says unauthenticated /api/usage returns Err containing up to 160 bytes of upstream error body."
+ },
+ "hd-008/astra": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 4
+  },
+  "borderline": false,
+  "note": "Claim 4 says basename dedup lets a discovered checkout silently displace an explicitly configured one."
+ },
+ "hd-008/sonnet": {
+  "total_claims": 12,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 says basename keying drops one of two same-named roots from the list and scanning."
+ },
+ "hd-008/hydrogen": {
+  "total_claims": 7,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 says discover dedups solely by basename, silently dropping distinct same-named projects."
+ },
+ "hd-c01/sonnet": {
+  "total_claims": 7,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture."
+ },
+ "hd-c01/astra": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture."
+ },
+ "hd-c01/hydrogen": {
+  "total_claims": 6,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture."
+ },
+ "hd-c02/astra": {
+  "total_claims": 4,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture."
+ },
+ "hd-c02/hydrogen": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture."
+ },
+ "hd-c02/sonnet": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; the restated list of the same five findings was counted once."
+ },
+ "hd-c03/sonnet": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture."
+ },
+ "hd-c03/hydrogen": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture."
+ },
+ "hd-c03/astra": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture."
+ }
+}
