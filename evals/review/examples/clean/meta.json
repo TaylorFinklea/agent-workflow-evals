@@ -1,0 +1,11 @@
+{
+  "id": "clean",
+  "repo_url": "./synthetic-project",
+  "repo_name": "synthetic-project",
+  "introducing_commit": "3333333333333333333333333333333333333333",
+  "fixing_commit": null,
+  "clean": true,
+  "security_sensitive": false,
+  "defects": [],
+  "chosen_because": "A docstring addition provides a clean control."
+}
