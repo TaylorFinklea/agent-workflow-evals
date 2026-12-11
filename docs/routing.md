@@ -23,13 +23,13 @@ A tier applies to a model at a specific effort setting, not to the bare model. E
 - Light: well-defined, high-volume work such as extraction, classification, and small edits. OpenAI Luna; Anthropic Haiku, Sonnet medium; Google none. Default Luna.
 - Never use Terra at any effort, or Sonnet at max.
 
-Choosing a tier, in this order: Advanced when the task is security-sensitive, open-ended design, depends on subtle invariants, or already failed at Standard. Otherwise Light when the edit or extraction is deterministic from the assignment. Otherwise Standard.
+Choosing a tier, in this order: Advanced when the task is security-sensitive, open-ended design, depends on subtle invariants, or already failed at Standard. Otherwise Light when the assignment gives the exact changes and the worker makes no decisions: renames, listed replacements, extraction, version bumps. Writing new code, tests, or prose is never Light, however clear the specification. Otherwise Standard.
 
 ## Who builds
 
 - Split: half of implementation tasks go to Codex workers and half to Claude workers. Count each task once, by its first assignment, over the last 20 worker-assigned tasks in the ledger.
 - Assignment: when both lanes are eligible, the next task goes to the lane with fewer of the last 20. Lane preference only breaks a tie: Codex for logic, tests, refactors, migrations, and mechanical or fan-out work; Claude for interface, design-heavy work, and prose. A lane at 12 or more of the last 20 takes no further task while the other lane is eligible. Context is never a reason to keep a task: put the needed context in the assignment.
-- Models by tier. Codex: Advanced Sol high (escalate to Astra), Standard Sol medium, Light Luna. Claude: Advanced Opus medium or higher under a Fable lead, Standard Sonnet high, Light Haiku or Sonnet medium. When the Claude lane has no eligible model for a tier, the task goes to Codex.
+- Models by tier. Codex: Advanced Sol high (escalate to Astra), Standard Sol medium, Light Luna. Claude: Advanced Opus medium or higher under a Fable lead, Standard Sonnet high, Light Haiku or Sonnet medium. When the lead is not Fable, the Claude lane has no Advanced model, so Advanced tasks go to Codex. More generally, when the Claude lane has no eligible model for a tier, the task goes to Codex.
 - Codex dispatch: one worktree per task, started through the dispatch script, which creates the worktree, runs `codex exec -m <model> -c model_reasoning_effort=<effort> -s workspace-write -C <worktree> "<assignment>"` in the background, and writes the ledger line. The assignment starts `Claude Code dispatch: task <id>` and gives scope, files, done-check, and checks to run. The worker leaves the change uncommitted and reports.
 - Ledger line per task: id, tier, lane, model, effort, whether the lane was forced and why, done-check result, retries.
 - A failed attempt retries once at the next tier in the same lane, from a clean worktree, when an eligible model exists; otherwise, and after a second failure, the evidence returns to the lead. Permission, authentication, and tool failures are reported, not worked around by switching models.

@@ -21,7 +21,9 @@
     "codex_worker": ["codex", "exec", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", "workspace-write", "-C", "{worktree}", "{assignment}"],
     "ask": {
       "luna": ["codex", "exec", "--skip-git-repo-check", "-m", "gpt-6-luna", "-s", "read-only", "-C", "{cwd}", "{prompt}"],
-      "haiku": ["claude", "-p", "--model", "haiku", "{prompt}"]
+      "haiku": ["claude", "-p", "--model", "haiku", "{prompt}"],
+      "sonnet": ["claude", "-p", "--model", "sonnet", "{prompt}"],
+      "opus": ["claude", "-p", "--model", "opus", "{prompt}"]
     }
   }
 }
