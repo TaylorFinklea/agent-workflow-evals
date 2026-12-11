@@ -1,0 +1,6 @@
+# Raw model outputs and local run state stay out of the repository.
+runs/
+.worktrees/
+__pycache__/
+*.pyc
+.tickets/
