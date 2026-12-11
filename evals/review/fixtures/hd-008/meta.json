@@ -1,0 +1,14 @@
+{
+  "id": "hd-008",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "c3152ebfe8e9df7bde8161f4c227896120aa0365",
+  "fixing_commit": "e56f78030d8e468407a4c76dd901b63aaa76eedf",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "discover in internal/projects/projects.go dedups projects by directory basename (byName), so two distinct project roots with the same name under different scan or explicit roots (e.g. ~/git/foo and ~/work/foo) collide and the second is silently dropped from the project list."
+  ],
+  "chosen_because": "Logic bug in project discovery keyed on a non-unique identifier; visible directly in the added discover function.",
+  "diff_scope": "source files only: internal/projects/projects.go, internal/server/projects.go, internal/config/config.go, internal/server/server.go, internal/server/sse.go, internal/store/store.go"
+}

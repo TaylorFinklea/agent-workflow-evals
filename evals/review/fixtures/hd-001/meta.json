@@ -1,0 +1,14 @@
+{
+  "id": "hd-001",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "5b28a87709991bb38c537a6e7068ba6fda8001e5",
+  "fixing_commit": "d2b5a95e6707cd8f7640e2429fb6673f520b63dc",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "In internal/server/sse.go, mergeRetainedAsks carries forward every ask missing from the recomputed digest without distinguishing a transient read failure from a report that is still indexed but intentionally excluded by currentAskDigests (archived, or no open asks), so if such a report is re-opened before askRetainTicks store-changing ticks have passed (an idle store never advances the counter), its ask is still in the notified baseline and no push/notification fires for it."
+  ],
+  "chosen_because": "State bug in the watcher's notified-ask baseline: the new retention logic cannot tell an intentional close from a transient disappearance, which a reviewer can see by comparing it with currentAskDigests' archived/OpenAsks filter.",
+  "diff_scope": "full"
+}

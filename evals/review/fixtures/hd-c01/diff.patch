@@ -1,0 +1,250 @@
+diff --git a/internal/beads/parse.go b/internal/beads/parse.go
+new file mode 100644
+index 0000000..7c3a3c4
+--- /dev/null
++++ b/internal/beads/parse.go
+@@ -0,0 +1,69 @@
++package beads
++
++import "encoding/json"
++
++// parseIssues decodes a `bd … --json` array (ready / list / show).
++func parseIssues(b []byte) ([]Issue, error) {
++	var xs []Issue
++	if err := json.Unmarshal(b, &xs); err != nil {
++		return nil, err
++	}
++	return xs, nil
++}
++
++// parseBlocked decodes `bd blocked --json`; items carry blocked_by[], so the
++// Issue shape is reused.
++func parseBlocked(b []byte) ([]Issue, error) { return parseIssues(b) }
++
++// parseStatus decodes the {summary:{…}} envelope from `bd status --json`.
++func parseStatus(b []byte) (Counts, error) {
++	var s struct {
++		Summary struct {
++			Open       int `json:"open_issues"`
++			Ready      int `json:"ready_issues"`
++			Blocked    int `json:"blocked_issues"`
++			InProgress int `json:"in_progress_issues"`
++			Total      int `json:"total_issues"`
++		} `json:"summary"`
++	}
++	if err := json.Unmarshal(b, &s); err != nil {
++		return Counts{}, err
++	}
++	return Counts{
++		Open:       s.Summary.Open,
++		Ready:      s.Summary.Ready,
++		Blocked:    s.Summary.Blocked,
++		InProgress: s.Summary.InProgress,
++		Total:      s.Summary.Total,
++	}, nil
++}
++
++// deriveEdges builds the dependency graph from structured data (not by parsing
++// mermaid): open blocking relationships from blocked[].blocked_by, and
++// parent-child links from all[].parent. Edges are deduped.
++func deriveEdges(all, blocked []Issue) []Edge {
++	var edges []Edge
++	seen := map[string]bool{}
++	add := func(from, to, kind string) {
++		if from == "" || to == "" {
++			return
++		}
++		k := kind + "|" + from + "|" + to
++		if seen[k] {
++			return
++		}
++		seen[k] = true
++		edges = append(edges, Edge{From: from, To: to, Kind: kind})
++	}
++	for _, b := range blocked {
++		for _, blocker := range b.BlockedBy {
++			add(blocker, b.ID, "blocks")
++		}
++	}
++	for _, i := range all {
++		if i.Parent != "" {
++			add(i.Parent, i.ID, "parent")
++		}
++	}
++	return edges
++}
+diff --git a/internal/beads/parse_test.go b/internal/beads/parse_test.go
+new file mode 100644
+index 0000000..30079a1
+--- /dev/null
++++ b/internal/beads/parse_test.go
+@@ -0,0 +1,96 @@
++package beads
++
++import "testing"
++
++const readyFixture = `[
++ {"id":"harness-deck-i8t","title":"Review and merge","status":"open","priority":0,"issue_type":"task","dependent_count":1,"labels":["merge"]},
++ {"id":"harness-deck-5ph.1","title":"Beads viewer Phase 1","status":"open","priority":2,"issue_type":"feature","parent":"harness-deck-5ph"}
++]`
++
++const blockedFixture = `[
++ {"id":"harness-deck-7ne","title":"Verify herdr e2e","status":"open","priority":1,"issue_type":"task","blocked_by":["harness-deck-eoz"]},
++ {"id":"harness-deck-eoz","title":"Release v0.2.13","status":"open","priority":1,"issue_type":"task","blocked_by":["harness-deck-i8t"]}
++]`
++
++const statusFixture = `{"schema_version":1,"summary":{"open_issues":13,"ready_issues":10,"blocked_issues":3,"in_progress_issues":0,"total_issues":13}}`
++
++func TestParseIssues(t *testing.T) {
++	got, err := parseIssues([]byte(readyFixture))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(got) != 2 {
++		t.Fatalf("want 2, got %d", len(got))
++	}
++	if got[0].ID != "harness-deck-i8t" || got[0].Priority != 0 {
++		t.Errorf("bad first: %+v", got[0])
++	}
++	if got[0].DependentCount != 1 || len(got[0].Labels) != 1 {
++		t.Errorf("bad deps/labels: %+v", got[0])
++	}
++	if got[1].Parent != "harness-deck-5ph" {
++		t.Errorf("want parent, got %q", got[1].Parent)
++	}
++}
++
++func TestParseBlockedFillsBlockedBy(t *testing.T) {
++	got, err := parseBlocked([]byte(blockedFixture))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(got) != 2 {
++		t.Fatalf("want 2, got %d", len(got))
++	}
++	if len(got[0].BlockedBy) != 1 || got[0].BlockedBy[0] != "harness-deck-eoz" {
++		t.Errorf("want blocked_by eoz, got %+v", got[0].BlockedBy)
++	}
++}
++
++func TestParseStatus(t *testing.T) {
++	c, err := parseStatus([]byte(statusFixture))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if c.Ready != 10 || c.Blocked != 3 || c.Open != 13 || c.Total != 13 {
++		t.Errorf("bad counts: %+v", c)
++	}
++}
++
++func TestDeriveEdges(t *testing.T) {
++	all, _ := parseIssues([]byte(readyFixture))
++	blk, _ := parseBlocked([]byte(blockedFixture))
++	edges := deriveEdges(all, blk)
++	has := func(from, to, kind string) bool {
++		for _, e := range edges {
++			if e.From == from && e.To == to && e.Kind == kind {
++				return true
++			}
++		}
++		return false
++	}
++	if !has("harness-deck-eoz", "harness-deck-7ne", "blocks") {
++		t.Error("missing blocks eoz->7ne")
++	}
++	if !has("harness-deck-i8t", "harness-deck-eoz", "blocks") {
++		t.Error("missing blocks i8t->eoz")
++	}
++	if !has("harness-deck-5ph", "harness-deck-5ph.1", "parent") {
++		t.Error("missing parent 5ph->5ph.1")
++	}
++}
++
++func TestDeriveEdgesDedupes(t *testing.T) {
++	all := []Issue{{ID: "b", Parent: "a"}, {ID: "b", Parent: "a"}}
++	if got := deriveEdges(all, nil); len(got) != 1 {
++		t.Errorf("want 1 deduped edge, got %d", len(got))
++	}
++}
++
++func TestParseIssuesEmptyAndGarbage(t *testing.T) {
++	if got, err := parseIssues([]byte(`[]`)); err != nil || len(got) != 0 {
++		t.Errorf("empty: %v %v", got, err)
++	}
++	if _, err := parseIssues([]byte(`not json`)); err == nil {
++		t.Error("want error on garbage")
++	}
++}
+diff --git a/internal/beads/types.go b/internal/beads/types.go
+new file mode 100644
+index 0000000..b02dfd4
+--- /dev/null
++++ b/internal/beads/types.go
+@@ -0,0 +1,67 @@
++// Package beads is a read-only adapter over the `bd` (beads) issue-tracker CLI.
++//
++// It shells `bd -C <root> … --json` for every `.beads/`-enabled repo and caches
++// the priority-sorted ready queue, blocked items, and the dependency-graph edges
++// so the dashboard can render a live Backlog view. It never reads the `.beads/`
++// directory directly (that is a binary Dolt DB) — the CLI with --json is the only
++// supported read path. Missing `bd`, a repo without `.beads/`, or a failing call
++// all degrade to an empty/per-repo-error state rather than an error.
++package beads
++
++// Issue is one bd issue. Only the fields we consume are declared; unknown JSON
++// keys are ignored so a newer bd stays forward-compatible.
++type Issue struct {
++	ID              string   `json:"id"`
++	Title           string   `json:"title"`
++	Description     string   `json:"description,omitempty"`
++	Status          string   `json:"status"`
++	IssueType       string   `json:"issue_type"`
++	Owner           string   `json:"owner,omitempty"`
++	Priority        int      `json:"priority"`
++	Labels          []string `json:"labels,omitempty"`
++	DependencyCount int      `json:"dependency_count"`
++	DependentCount  int      `json:"dependent_count"`
++	CommentCount    int      `json:"comment_count"`
++	Created         string   `json:"created_at,omitempty"`
++	Updated         string   `json:"updated_at,omitempty"`
++	Parent          string   `json:"parent,omitempty"`
++	BlockedBy       []string `json:"blocked_by,omitempty"`
++}
++
++// Edge is a directed dependency-graph edge. Kind is "blocks" (From blocks To) or
++// "parent" (From is the parent of To).
++type Edge struct {
++	From string `json:"from"`
++	To   string `json:"to"`
++	Kind string `json:"kind"`
++}
++
++// Counts is the per-repo summary from `bd status --json`.
++type Counts struct {
++	Open       int `json:"open"`
++	Ready      int `json:"ready"`
++	Blocked    int `json:"blocked"`
++	InProgress int `json:"in_progress"`
++	Total      int `json:"total"`
++}
++
++// RepoSnapshot is one repo's beads state for a refresh cycle. A non-empty Err
++// isolates a repo whose `bd` calls failed; other repos still render.
++type RepoSnapshot struct {
++	Name    string  `json:"name"`
++	Root    string  `json:"root"`
++	Ready   []Issue `json:"ready"`
++	Blocked []Issue `json:"blocked"`
++	All     []Issue `json:"all"`
++	Edges   []Edge  `json:"edges"`
++	Counts  Counts  `json:"counts"`
++	Err     string  `json:"err,omitempty"`
++}
++
++// Snapshot is the whole dashboard's cached beads state. Available is false when
++// the `bd` binary is not found or the feature is disabled.
++type Snapshot struct {
++	Repos     []RepoSnapshot `json:"repos"`
++	Updated   string         `json:"updated"`
++	Available bool           `json:"available"`
++}

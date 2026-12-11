@@ -1,0 +1,455 @@
+diff --git a/internal/push/encrypt.go b/internal/push/encrypt.go
+index 6e04ba3..e358b68 100644
+--- a/internal/push/encrypt.go
++++ b/internal/push/encrypt.go
+@@ -120,9 +120,10 @@ func hkdfExpand(prk, info []byte, length int) []byte {
+ 	return h.Sum(nil)[:length]
+ }
+ 
+-// addPaddingTrim accepts either standard or url-safe base64, with or
+-// without padding, and returns a form RawURLEncoding can decode. Browsers
+-// hand us un-padded url-safe; some libraries pad.
++// addPaddingTrim strips any trailing '=' padding so the result is the
++// un-padded url-safe base64 form RawURLEncoding expects. Browsers hand us
++// un-padded url-safe keys; some libraries pad. It does not transcode the
++// alphabet — callers pass url-safe input.
+ func addPaddingTrim(s string) string {
+ 	// Strip any padding the caller included.
+ 	for len(s) > 0 && s[len(s)-1] == '=' {
+diff --git a/internal/push/store.go b/internal/push/store.go
+index 4683f9b..c1a2845 100644
+--- a/internal/push/store.go
++++ b/internal/push/store.go
+@@ -66,6 +66,24 @@ func (s *Store) Remove(endpoint string) error {
+ 	return s.save(out)
+ }
+ 
++// RemoveIfMatches deletes the subscription only when both the endpoint and
++// the keys match. Pruning a 410-Gone subscription this way avoids deleting a
++// fresh re-subscription that reused the same endpoint URL with new keys. A
++// non-matching endpoint or keys is a no-op.
++func (s *Store) RemoveIfMatches(endpoint string, keys SubscriptionKeys) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	subs := s.load()
++	out := subs[:0]
++	for _, x := range subs {
++		if x.Endpoint == endpoint && x.Keys == keys {
++			continue
++		}
++		out = append(out, x)
++	}
++	return s.save(out)
++}
++
+ // Count returns the number of stored subscriptions.
+ func (s *Store) Count() int {
+ 	return len(s.All())
+diff --git a/internal/push/store_test.go b/internal/push/store_test.go
+new file mode 100644
+index 0000000..1b4992a
+--- /dev/null
++++ b/internal/push/store_test.go
+@@ -0,0 +1,92 @@
++package push
++
++import (
++	"path/filepath"
++	"testing"
++)
++
++// TestRemoveIfMatchesKeepsResubscription asserts that pruning a 410-Gone
++// endpoint only deletes the exact (endpoint, keys) tuple — a fresh
++// re-subscription that reused the same endpoint URL with new keys survives.
++func TestRemoveIfMatchesKeepsResubscription(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "subscriptions.json")
++	st := NewStore(path)
++
++	stale := Subscription{
++		Endpoint: "https://push.example/abc",
++		Keys:     SubscriptionKeys{P256dh: "oldp256", Auth: "oldauth"},
++	}
++	if err := st.Add(stale); err != nil {
++		t.Fatalf("Add stale: %v", err)
++	}
++
++	// The browser re-subscribed at the same endpoint with new keys; Add
++	// replaces the record (one subscription per endpoint).
++	fresh := Subscription{
++		Endpoint: "https://push.example/abc",
++		Keys:     SubscriptionKeys{P256dh: "newp256", Auth: "newauth"},
++	}
++	if err := st.Add(fresh); err != nil {
++		t.Fatalf("Add fresh: %v", err)
++	}
++
++	// A 410 arrived for the stale keys. RemoveIfMatches must NOT delete the
++	// fresh re-subscription that now occupies the same endpoint.
++	if err := st.RemoveIfMatches(stale.Endpoint, stale.Keys); err != nil {
++		t.Fatalf("RemoveIfMatches stale: %v", err)
++	}
++	all := st.All()
++	if len(all) != 1 {
++		t.Fatalf("after pruning stale keys: %d subscriptions, want 1", len(all))
++	}
++	if all[0].Keys != fresh.Keys {
++		t.Errorf("surviving subscription keys = %+v, want %+v", all[0].Keys, fresh.Keys)
++	}
++}
++
++// TestRemoveIfMatchesRemovesExact asserts that when the endpoint+keys tuple
++// still matches the stored record, RemoveIfMatches deletes it.
++func TestRemoveIfMatchesRemovesExact(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "subscriptions.json")
++	st := NewStore(path)
++
++	sub := Subscription{
++		Endpoint: "https://push.example/xyz",
++		Keys:     SubscriptionKeys{P256dh: "p", Auth: "a"},
++	}
++	if err := st.Add(sub); err != nil {
++		t.Fatalf("Add: %v", err)
++	}
++	if err := st.RemoveIfMatches(sub.Endpoint, sub.Keys); err != nil {
++		t.Fatalf("RemoveIfMatches: %v", err)
++	}
++	if got := st.Count(); got != 0 {
++		t.Errorf("after exact prune: %d subscriptions, want 0", got)
++	}
++}
++
++// TestRemoveIfMatchesNoMatchIsNoOp asserts a non-matching endpoint or keys
++// leaves the store untouched.
++func TestRemoveIfMatchesNoMatchIsNoOp(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "subscriptions.json")
++	st := NewStore(path)
++
++	sub := Subscription{
++		Endpoint: "https://push.example/keep",
++		Keys:     SubscriptionKeys{P256dh: "p", Auth: "a"},
++	}
++	if err := st.Add(sub); err != nil {
++		t.Fatalf("Add: %v", err)
++	}
++	// Wrong keys at the right endpoint.
++	if err := st.RemoveIfMatches(sub.Endpoint, SubscriptionKeys{P256dh: "other", Auth: "other"}); err != nil {
++		t.Fatalf("RemoveIfMatches wrong keys: %v", err)
++	}
++	// Right keys at the wrong endpoint.
++	if err := st.RemoveIfMatches("https://push.example/gone", sub.Keys); err != nil {
++		t.Fatalf("RemoveIfMatches wrong endpoint: %v", err)
++	}
++	if got := st.Count(); got != 1 {
++		t.Errorf("after no-op prunes: %d subscriptions, want 1", got)
++	}
++}
+diff --git a/internal/server/push.go b/internal/server/push.go
+index 592363d..3398a5d 100644
+--- a/internal/server/push.go
++++ b/internal/server/push.go
+@@ -3,10 +3,10 @@ package server
+ import (
+ 	"context"
+ 	"encoding/json"
+-	"fmt"
+ 	"log"
+ 	"net/http"
+ 	"time"
++	"unicode/utf8"
+ 
+ 	"github.com/TaylorFinklea/harness-deck/internal/manifest"
+ 	"github.com/TaylorFinklea/harness-deck/internal/notify"
+@@ -15,6 +15,27 @@ import (
+ 	"github.com/TaylorFinklea/harness-deck/internal/store"
+ )
+ 
++// maxPushBody caps a notification body before encryption. Web Push limits the
++// aes128gcm record (the encrypt path advertises a 4096-byte record), and the
++// push service silently drops an oversized payload. 2000 bytes leaves ample
++// room for the title, tag, URL, and JSON overhead while still delivering a
++// usable preview of a large ask prompt.
++const maxPushBody = 2000
++
++// truncateBody returns body unchanged when it fits within maxPushBody bytes,
++// otherwise a rune-boundary-safe prefix with a trailing ellipsis.
++func truncateBody(body string) string {
++	if len(body) <= maxPushBody {
++		return body
++	}
++	const ellipsis = "…"
++	cut := maxPushBody - len(ellipsis)
++	for cut > 0 && !utf8.RuneStart(body[cut]) {
++		cut--
++	}
++	return body[:cut] + ellipsis
++}
++
+ // pushEnabled reports whether VAPID keys are loaded. Endpoints return 503
+ // when disabled so the settings UI can suggest running `harness-deck vapid`.
+ func (s *Server) pushEnabled() bool { return s.pushKeys != nil }
+@@ -119,6 +140,7 @@ func (s *Server) currentAskDigests() (map[string]askDigest, map[string]store.Ent
+ 		entries[key] = e
+ 		rep, _, err := s.store.Get(e.Project, e.Run)
+ 		if err != nil || rep == nil {
++			log.Printf("harness-deck: ask digest skip %s: %v", key, err)
+ 			continue
+ 		}
+ 		answers, _ := respond.Load(e.Dir)
+@@ -173,11 +195,15 @@ func (s *Server) notifyNewAsks(prev, cur map[string]askDigest, entries map[strin
+ 			if title == "" {
+ 				title = entry.Run
+ 			}
++			// Cap the body before it reaches the encrypted push payload:
++			// Web Push limits the aes128gcm record, so an oversized body is
++			// silently dropped by the push service. A preview still delivers.
++			body := truncateBody(prompt)
+ 			reportPath := "/r/" + entry.Project + "/" + entry.Run
+ 			if havePush {
+ 				go s.deliverPush(push.Payload{
+ 					Title:   entry.Project + " — " + title,
+-					Body:    prompt,
++					Body:    body,
+ 					Tag:     key + ":" + id,
+ 					URL:     reportPath, // service worker resolves against origin
+ 					Project: entry.Project,
+@@ -192,7 +218,7 @@ func (s *Server) notifyNewAsks(prev, cur map[string]askDigest, entries map[strin
+ 				s.notifMu.RUnlock()
+ 				notify.Fanout(context.Background(), notify.Notification{
+ 					Title:   entry.Project + " — " + title,
+-					Body:    prompt,
++					Body:    body,
+ 					Tag:     key + ":" + id,
+ 					URL:     s.publicReportURL(entry.Project, entry.Run),
+ 					Project: entry.Project,
+@@ -205,20 +231,11 @@ func (s *Server) notifyNewAsks(prev, cur map[string]askDigest, entries map[strin
+ 
+ // publicReportURL builds an absolute, externally-reachable URL for a
+ // report — what Slack / Discord need so a click in chat lands on the
+-// dashboard page. Prefers cfg.PublicURL when set; otherwise falls back
+-// to bind+port+TLS-scheme, which works for localhost but produces
+-// "0.0.0.0:7420" for an open bind (links won't resolve externally — the
+-// PublicURL field exists to fix that).
++// dashboard page. It defers to cfg.BaseURL() for the canonical origin
++// (PublicURL when set, otherwise scheme://host:port with a loopback
++// substitution for an unspecified bind), then appends the report path.
+ func (s *Server) publicReportURL(project, run string) string {
+-	base := s.cfg.PublicURL
+-	if base == "" {
+-		scheme := "http"
+-		if s.cfg.TLS.Enabled() {
+-			scheme = "https"
+-		}
+-		base = fmt.Sprintf("%s://%s:%d", scheme, s.cfg.Bind, s.cfg.Port)
+-	}
+-	return base + "/r/" + project + "/" + run
++	return s.cfg.BaseURL() + "/r/" + project + "/" + run
+ }
+ 
+ // deliverPush sends one payload to every stored subscription, dropping
+@@ -239,7 +256,9 @@ func (s *Server) deliverPush(payload push.Payload) {
+ 			log.Printf("harness-deck: push send error: %v", err)
+ 		case status == 404 || status == 410:
+ 			log.Printf("harness-deck: dropping gone subscription %s", sub.Endpoint)
+-			_ = s.subs.Remove(sub.Endpoint)
++			// Match on endpoint+keys so a fresh re-subscription that reused
++			// the same endpoint URL with new keys is not pruned by mistake.
++			_ = s.subs.RemoveIfMatches(sub.Endpoint, sub.Keys)
+ 		case status >= 400:
+ 			log.Printf("harness-deck: push rejected %d for %s", status, sub.Endpoint)
+ 		}
+diff --git a/internal/server/push_test.go b/internal/server/push_test.go
+new file mode 100644
+index 0000000..f423cac
+--- /dev/null
++++ b/internal/server/push_test.go
+@@ -0,0 +1,86 @@
++package server
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++	"unicode/utf8"
++
++	"github.com/TaylorFinklea/harness-deck/internal/config"
++)
++
++// TestTruncateBodyCapsLongPrompts asserts an oversized body is trimmed to a
++// rune-boundary-safe preview under the push cap, while a short body is left
++// untouched. The cap matters because Web Push silently drops a payload whose
++// encrypted record exceeds the aes128gcm limit.
++func TestTruncateBodyCapsLongPrompts(t *testing.T) {
++	short := "pick one"
++	if got := truncateBody(short); got != short {
++		t.Errorf("short body altered: got %q, want %q", got, short)
++	}
++
++	long := strings.Repeat("a", maxPushBody*2)
++	got := truncateBody(long)
++	if len(got) > maxPushBody {
++		t.Errorf("truncated body = %d bytes, want <= %d", len(got), maxPushBody)
++	}
++	if !strings.HasSuffix(got, "…") {
++		t.Errorf("truncated body missing ellipsis: %q", got[len(got)-8:])
++	}
++
++	// A run of multi-byte runes must not be split mid-rune.
++	multibyte := strings.Repeat("é", maxPushBody) // 'é' is 2 bytes
++	gotMB := truncateBody(multibyte)
++	if len(gotMB) > maxPushBody {
++		t.Errorf("multibyte truncation = %d bytes, want <= %d", len(gotMB), maxPushBody)
++	}
++	if !utf8.ValidString(gotMB) {
++		t.Errorf("multibyte truncation split a rune: %q", gotMB)
++	}
++}
++
++// TestTickReappearingAskNoRefire is the subtle case: an open ask that
++// transiently vanishes for a tick or two (a momentary read failure, modeled
++// here as the report file disappearing) and then returns must NOT re-fire the
++// push notifier. The initial appearance fires exactly once; the round trip
++// adds nothing.
++func TestTickReappearingAskNoRefire(t *testing.T) {
++	central := t.TempDir()
++	s := newTestServerFull(t, config.Config{CentralDir: central})
++
++	var pushFires int64
++	s.testNotifyFn = func() { atomic.AddInt64(&pushFires, 1) }
++
++	// Baseline is empty (report does not exist yet), mirroring startup.
++	ws := s.initWatchState()
++
++	// Ask appears — fires exactly once.
++	askReportFull(t, central, "proj", "ask1")
++	ws = s.tick(ws)
++	time.Sleep(20 * time.Millisecond)
++	if got := atomic.LoadInt64(&pushFires); got != 1 {
++		t.Fatalf("after ask appears: pushFires=%d, want 1", got)
++	}
++
++	// Ask transiently disappears (report removed from disk).
++	if err := os.RemoveAll(filepath.Join(central, "proj")); err != nil {
++		t.Fatal(err)
++	}
++	ws = s.tick(ws)
++	time.Sleep(20 * time.Millisecond)
++	if got := atomic.LoadInt64(&pushFires); got != 1 {
++		t.Fatalf("after transient disappearance: pushFires=%d, want 1", got)
++	}
++
++	// Same ask reappears — must be retained in the baseline, so no re-fire.
++	askReportFull(t, central, "proj", "ask1")
++	ws = s.tick(ws)
++	time.Sleep(20 * time.Millisecond)
++	if got := atomic.LoadInt64(&pushFires); got != 1 {
++		t.Errorf("after reappearance: pushFires=%d, want 1 (no re-fire)", got)
++	}
++	_ = ws
++}
+diff --git a/internal/server/sse.go b/internal/server/sse.go
+index b4e2389..777df6c 100644
+--- a/internal/server/sse.go
++++ b/internal/server/sse.go
+@@ -90,6 +90,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+ 	}
+ }
+ 
++// askRetainTicks is how many consecutive ticks an open ask may be missing
++// from the recomputed digest before it is dropped from the notified baseline.
++// A transiently-unreadable report (a momentary store.Get failure, a half-
++// written file) makes its asks vanish for a tick or two; retaining them keeps
++// the reappearing ask out of the "new" delta so it doesn't re-fire a push.
++const askRetainTicks = 3
++
+ // watchState carries the inter-tick state threaded through tick() calls.
+ // Keeping it as a plain struct makes the loop body a pure function of
+ // inputs + side-effects, which is what lets tests drive it directly.
+@@ -97,6 +104,7 @@ type watchState struct {
+ 	lastSig     string                 // changeFingerprint after the last scan
+ 	prevAsks    map[string]askDigest   // ask digest set from the previous tick
+ 	prevEntries map[string]store.Entry // entry map from the previous tick
++	askMisses   map[string]int         // key:id → consecutive ticks an ask has been missing from cur
+ }
+ 
+ // initWatchState captures the baseline snapshot — identical to what the
+@@ -105,7 +113,42 @@ type watchState struct {
+ func (s *Server) initWatchState() watchState {
+ 	sig := s.changeFingerprint()
+ 	prevAsks, prevEntries := s.currentAskDigests()
+-	return watchState{lastSig: sig, prevAsks: prevAsks, prevEntries: prevEntries}
++	return watchState{lastSig: sig, prevAsks: prevAsks, prevEntries: prevEntries, askMisses: map[string]int{}}
++}
++
++// mergeRetainedAsks builds the next notified baseline from the freshly
++// recomputed digests, carrying forward any open ask that was in the previous
++// baseline but is transiently absent from cur — up to askRetainTicks ticks.
++// This keeps a briefly-vanished ask out of the next tick's "new" delta so its
++// reappearance does not re-fire a notification. It returns the merged digest
++// set and the updated miss counter.
++func mergeRetainedAsks(prev, cur map[string]askDigest, misses map[string]int) (map[string]askDigest, map[string]int) {
++	merged := map[string]askDigest{}
++	nextMisses := map[string]int{}
++	for key, d := range cur {
++		cp := askDigest{}
++		for id, prompt := range d {
++			cp[id] = prompt
++		}
++		merged[key] = cp
++	}
++	for key, d := range prev {
++		for id, prompt := range d {
++			if _, present := cur[key][id]; present {
++				continue
++			}
++			tag := key + ":" + id
++			if misses[tag]+1 >= askRetainTicks {
++				continue
++			}
++			nextMisses[tag] = misses[tag] + 1
++			if merged[key] == nil {
++				merged[key] = askDigest{}
++			}
++			merged[key][id] = prompt
++		}
++	}
++	return merged, nextMisses
+ }
+ 
+ // tick is one watcher iteration: scan, detect changes, broadcast SSE when
+@@ -128,24 +171,25 @@ func (s *Server) tick(ws watchState) watchState {
+ 	cur := s.changeFingerprint()
+ 	changed := cur != ws.lastSig
+ 
+-	var curAsks map[string]askDigest
+-	var curEntries map[string]store.Entry
++	nextAsks := ws.prevAsks
++	nextEntries := ws.prevEntries
++	nextMisses := ws.askMisses
+ 	if changed {
+ 		// Only recompute digests when the store actually changed — no-op
+ 		// ticks cost nothing beyond the scan itself.
+ 		if s.testDigestCountFn != nil {
+ 			s.testDigestCountFn()
+ 		}
+-		curAsks, curEntries = s.currentAskDigests()
++		curAsks, curEntries := s.currentAskDigests()
+ 		s.notifyNewAsks(ws.prevAsks, curAsks, curEntries)
+ 		s.hub.broadcast("reports")
+-	} else {
+-		// No change — preserve the previous digest set unchanged.
+-		curAsks = ws.prevAsks
+-		curEntries = ws.prevEntries
++		// Carry forward briefly-vanished open asks so a transient read
++		// failure does not re-fire their push when they reappear.
++		nextAsks, nextMisses = mergeRetainedAsks(ws.prevAsks, curAsks, ws.askMisses)
++		nextEntries = curEntries
+ 	}
+ 
+-	return watchState{lastSig: cur, prevAsks: curAsks, prevEntries: curEntries}
++	return watchState{lastSig: cur, prevAsks: nextAsks, prevEntries: nextEntries, askMisses: nextMisses}
+ }
+ 
+ // logScanTiming emits a scan-duration log line when the scan took longer

@@ -1,0 +1,15 @@
+{
+  "id": "hd-003",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "0d8d4bdd5aa87290aa9ffc4c03461a654dd12b78",
+  "fixing_commit": "4e002e0fc5f746c6b1e85abfdb91a3aa563ac5df",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "In Serve (internal/mcp/protocol.go), a single input line longer than the 4MB bufio.Scanner cap makes scanner.Scan() return false with bufio.ErrTooLong, which ends the loop and returns the error, so one oversized request kills the whole MCP session instead of producing a parse error for that line.",
+    "In Serve, a message with a wrong or missing jsonrpc version gets a -32600 error reply even when it has no id (a notification), violating JSON-RPC 2.0's rule that notifications are never answered; the IsNotification check is not applied on this path."
+  ],
+  "chosen_because": "Parsing/protocol bugs in a hand-written JSON-RPC stdio loop; both are visible in Serve itself and the file defines IsNotification.",
+  "diff_scope": "source files only: internal/mcp/protocol.go, internal/mcp/server.go, cmd/harness-deck/mcp.go"
+}

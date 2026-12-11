@@ -1,0 +1,675 @@
+diff --git a/cmd/harness-deck/main.go b/cmd/harness-deck/main.go
+index 8f4e844..629e250 100644
+--- a/cmd/harness-deck/main.go
++++ b/cmd/harness-deck/main.go
+@@ -97,7 +97,7 @@ func cmdRender(args []string) {
+ 	if err != nil {
+ 		fatal("renderer", err)
+ 	}
+-	html, err := r.Report(rep)
++	html, err := r.Report(rep, nil)
+ 	if err != nil {
+ 		fatal("render", err)
+ 	}
+diff --git a/internal/assets/assets.go b/internal/assets/assets.go
+index d5c63fb..b4b97f1 100644
+--- a/internal/assets/assets.go
++++ b/internal/assets/assets.go
+@@ -26,6 +26,9 @@ var VimNavJS string
+ //go:embed aggregator.js
+ var AggregatorJS string
+ 
++//go:embed respond.js
++var RespondJS string
++
+ // ReportCSS is the full stylesheet bundle for a rendered report page.
+ var ReportCSS = TokyoNightCSS + "\n" + V1CSS + "\n" + DeckCSS
+ 
+@@ -37,3 +40,7 @@ var DeckUICSS = ReportCSS + "\n" + AggregatorCSS
+ // of JavaScript context, and vim-nav.js mentions it in a header comment; the
+ // backslash is inert inside JS strings and comments.
+ var VimNavJSInline = strings.ReplaceAll(VimNavJS, "</script", `<\/script`)
++
++// ReportJS is the script bundle inlined into a rendered report page: vim
++// navigation plus the interactive-block response handler.
++var ReportJS = VimNavJSInline + "\n" + RespondJS
+diff --git a/internal/assets/respond.js b/internal/assets/respond.js
+new file mode 100644
+index 0000000..625d642
+--- /dev/null
++++ b/internal/assets/respond.js
+@@ -0,0 +1,54 @@
++/* harness-deck report page — posts the user's answers to interactive blocks
++   (ask / decision / approval) back to the server, which records them in
++   responses.json beside the report. window.HD_REPORT carries {project, run}.
++
++   A control is a button with class "hd-respond" and data-block; it carries
++   either data-value (choice/yes-no/approval) or data-input (the id of a text
++   field to read). On success the page reloads so the block re-renders in its
++   recorded-answer state. */
++(function () {
++  'use strict';
++
++  var R = window.HD_REPORT || {};
++  if (!R.project || !R.run) return; // standalone render — no server to post to
++
++  function post(block, value, note) {
++    return fetch('/r/' + encodeURIComponent(R.project) + '/' +
++        encodeURIComponent(R.run) + '/respond', {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ block: block, value: value, note: note || '' })
++    }).then(function (resp) {
++      if (!resp.ok) throw new Error('HTTP ' + resp.status);
++    });
++  }
++
++  document.addEventListener('click', function (e) {
++    var btn = e.target.closest('.hd-respond');
++    if (!btn || btn.disabled) return;
++
++    var value = btn.dataset.value || '';
++    if (btn.dataset.input) {
++      var field = document.getElementById(btn.dataset.input);
++      value = field ? field.value.trim() : '';
++      if (!value) { if (field) field.focus(); return; }
++    }
++
++    var panel = btn.closest('.panel');
++    var original = btn.textContent;
++    if (panel) {
++      panel.querySelectorAll('.hd-respond').forEach(function (b) { b.disabled = true; });
++    }
++    btn.textContent = 'recording…';
++
++    post(btn.dataset.block, value, '').then(function () {
++      window.location.reload();
++    }).catch(function (err) {
++      btn.textContent = original + ' — retry';
++      if (panel) {
++        panel.querySelectorAll('.hd-respond').forEach(function (b) { b.disabled = false; });
++      }
++      console.error('harness-deck: respond failed', err);
++    });
++  });
++})();
+diff --git a/internal/manifest/blocks.go b/internal/manifest/blocks.go
+index e227199..7276480 100644
+--- a/internal/manifest/blocks.go
++++ b/internal/manifest/blocks.go
+@@ -13,8 +13,18 @@ const (
+ 	TypeBarchart        = "barchart"
+ 	TypeTable           = "table"
+ 	TypeHTML            = "html"
++	// Interactive blocks — these pose a question the user answers in the
++	// dashboard; the answer is written to responses.json.
++	TypeAsk      = "ask"
++	TypeDecision = "decision"
++	TypeApproval = "approval"
+ )
+ 
++// InteractiveTypes is the set of block types that record a user response.
++var InteractiveTypes = map[string]bool{
++	TypeAsk: true, TypeDecision: true, TypeApproval: true,
++}
++
+ // blockHead holds fields common to every block. It is embedded in each body
+ // struct so a strict JSON decode accepts the shared "type" and "pills" keys.
+ type blockHead struct {
+@@ -196,3 +206,46 @@ type HTMLBlock struct {
+ }
+ 
+ func (HTMLBlock) kind() string { return TypeHTML }
++
++// AskBlock poses a question to the user. ID keys the response in responses.json.
++type AskBlock struct {
++	blockHead
++	ID      string   `json:"id"`
++	Prompt  string   `json:"prompt"`            // the question, Markdown
++	Mode    string   `json:"mode,omitempty"`    // choice | yesno | text (default: choice if options, else text)
++	Options []string `json:"options,omitempty"` // for mode=choice
++}
++
++func (AskBlock) kind() string { return TypeAsk }
++
++// ResolvedMode returns the effective input mode, applying the default.
++func (a AskBlock) ResolvedMode() string {
++	if a.Mode != "" {
++		return a.Mode
++	}
++	if len(a.Options) > 0 {
++		return "choice"
++	}
++	return "text"
++}
++
++// DecisionBlock asks the user to pick between two paths. It reuses the A/B
++// comparison layout and records the chosen tag.
++type DecisionBlock struct {
++	blockHead
++	ID     string      `json:"id"`
++	Prompt string      `json:"prompt,omitempty"`
++	A      CompareSide `json:"a"`
++	B      CompareSide `json:"b"`
++}
++
++func (DecisionBlock) kind() string { return TypeDecision }
++
++// ApprovalBlock asks the user to sign off on something.
++type ApprovalBlock struct {
++	blockHead
++	ID     string `json:"id"`
++	Prompt string `json:"prompt,omitempty"`
++}
++
++func (ApprovalBlock) kind() string { return TypeApproval }
+diff --git a/internal/manifest/manifest.go b/internal/manifest/manifest.go
+index 3dcc865..87dd2a3 100644
+--- a/internal/manifest/manifest.go
++++ b/internal/manifest/manifest.go
+@@ -76,6 +76,9 @@ var registry = map[string]func() BlockBody{
+ 	TypeBarchart:        func() BlockBody { return &BarchartBlock{} },
+ 	TypeTable:           func() BlockBody { return &TableBlock{} },
+ 	TypeHTML:            func() BlockBody { return &HTMLBlock{} },
++	TypeAsk:             func() BlockBody { return &AskBlock{} },
++	TypeDecision:        func() BlockBody { return &DecisionBlock{} },
++	TypeApproval:        func() BlockBody { return &ApprovalBlock{} },
+ }
+ 
+ // KnownType reports whether t is a registered block type.
+@@ -84,6 +87,20 @@ func KnownType(t string) bool {
+ 	return ok
+ }
+ 
++// InteractiveID returns an interactive block's response id, or "" if the block
++// is not interactive (or has no id).
++func InteractiveID(b Block) string {
++	switch body := b.Body.(type) {
++	case *AskBlock:
++		return body.ID
++	case *DecisionBlock:
++		return body.ID
++	case *ApprovalBlock:
++		return body.ID
++	}
++	return ""
++}
++
+ // UnmarshalJSON decodes a block, dispatching on its "type" field. Decoding is
+ // lenient: unknown fields are ignored and an unknown type leaves Body nil
+ // rather than erroring, so a stale renderer degrades gracefully. Strict
+diff --git a/internal/manifest/validate.go b/internal/manifest/validate.go
+index 74ded75..bac4c11 100644
+--- a/internal/manifest/validate.go
++++ b/internal/manifest/validate.go
+@@ -55,8 +55,18 @@ func (r *Report) Validate() []Problem {
+ 	if len(r.Blocks) == 0 {
+ 		add("blocks", "report has no blocks")
+ 	}
++	seenIDs := map[string]int{}
+ 	for i, b := range r.Blocks {
+ 		ps = append(ps, validateBlock(fmt.Sprintf("blocks[%d]", i), b)...)
++		// Interactive block ids must be unique — they key responses.json.
++		if id := InteractiveID(b); id != "" {
++			if first, dup := seenIDs[id]; dup {
++				add(fmt.Sprintf("blocks[%d]", i),
++					fmt.Sprintf("interactive id %q already used by blocks[%d]", id, first))
++			} else {
++				seenIDs[id] = i
++			}
++		}
+ 	}
+ 	return ps
+ }
+@@ -176,6 +186,34 @@ func validateBlock(path string, b Block) []Problem {
+ 		if body.HTML == "" {
+ 			add("html: empty html")
+ 		}
++	case *AskBlock:
++		if body.ID == "" {
++			add("ask: missing id")
++		}
++		if body.Prompt == "" {
++			add("ask: empty prompt")
++		}
++		ps = append(ps, checkEnum(path+".mode", body.Mode, "", "choice", "yesno", "text")...)
++		if body.ResolvedMode() == "choice" && len(body.Options) == 0 {
++			add("ask: choice mode needs options")
++		}
++	case *DecisionBlock:
++		if body.ID == "" {
++			add("decision: missing id")
++		}
++		for tag, side := range map[string]CompareSide{"a": body.A, "b": body.B} {
++			if len(side.Items) == 0 {
++				add("decision: side " + tag + " has no items")
++			}
++			for i, it := range side.Items {
++				ps = append(ps, checkEnum(fmt.Sprintf("%s %s.items[%d].kind", path, tag, i),
++					it.Kind, "pro", "con", "neu")...)
++			}
++		}
++	case *ApprovalBlock:
++		if body.ID == "" {
++			add("approval: missing id")
++		}
+ 	}
+ 	return ps
+ }
+diff --git a/internal/notify/notify.go b/internal/notify/notify.go
+new file mode 100644
+index 0000000..36f0d53
+--- /dev/null
++++ b/internal/notify/notify.go
+@@ -0,0 +1,32 @@
++// Package notify runs the user-configured notification command when a response
++// is recorded, so the user (or harness) learns that an answer landed.
++package notify
++
++import (
++	"os"
++	"os/exec"
++	"strings"
++)
++
++// Run executes the configured notify command. The run directory is appended as
++// the final argument, and HD_PROJECT / HD_RUN / HD_BLOCK are exported to the
++// child so a script can react to specifics. A blank command is a no-op.
++//
++// Command splitting is whitespace-based — keep the configured command simple
++// (a script name, not a quoted pipeline).
++func Run(command, runDir, project, run, block string) error {
++	command = strings.TrimSpace(command)
++	if command == "" {
++		return nil
++	}
++	parts := strings.Fields(command)
++	args := append(parts[1:], runDir)
++	cmd := exec.Command(parts[0], args...)
++	cmd.Env = append(os.Environ(),
++		"HD_PROJECT="+project,
++		"HD_RUN="+run,
++		"HD_BLOCK="+block,
++		"HD_RUN_DIR="+runDir,
++	)
++	return cmd.Run()
++}
+diff --git a/internal/render/render.go b/internal/render/render.go
+index 5c59e86..e912afd 100644
+--- a/internal/render/render.go
++++ b/internal/render/render.go
+@@ -15,6 +15,7 @@ import (
+ 
+ 	"github.com/TaylorFinklea/harness-deck/internal/assets"
+ 	"github.com/TaylorFinklea/harness-deck/internal/manifest"
++	"github.com/TaylorFinklea/harness-deck/internal/respond"
+ )
+ 
+ //go:embed templates/*.tmpl
+@@ -35,10 +36,12 @@ func New() (*Renderer, error) {
+ 	return &Renderer{tmpl: t}, nil
+ }
+ 
+-// Report renders a full standalone HTML report page.
+-func (r *Renderer) Report(rep *manifest.Report) ([]byte, error) {
++// Report renders a full HTML report page. responses holds answers already
++// recorded for the report's interactive blocks (keyed by block id); pass nil
++// when there are none.
++func (r *Renderer) Report(rep *manifest.Report, responses map[string]respond.Response) ([]byte, error) {
+ 	var buf bytes.Buffer
+-	if err := r.tmpl.ExecuteTemplate(&buf, "page", r.buildPage(rep)); err != nil {
++	if err := r.tmpl.ExecuteTemplate(&buf, "page", r.buildPage(rep, responses)); err != nil {
+ 		return nil, fmt.Errorf("render report: %w", err)
+ 	}
+ 	return buf.Bytes(), nil
+@@ -67,7 +70,8 @@ type tocItem struct{ Num, Title, Anchor string }
+ type blockView struct {
+ 	Num, ID, Title string
+ 	Pills          []manifest.Pill
+-	Body           any // the concrete *manifest.XxxBlock, or fallbackView
++	Body           any               // the concrete *manifest.XxxBlock, or fallbackView
++	Answer         *respond.Response // recorded answer, for interactive blocks
+ }
+ 
+ // fallbackView backs block-fallback for unknown or unrenderable blocks.
+@@ -77,7 +81,7 @@ type fallbackView struct {
+ 
+ // --- page assembly ---------------------------------------------------------
+ 
+-func (r *Renderer) buildPage(rep *manifest.Report) pageView {
++func (r *Renderer) buildPage(rep *manifest.Report, responses map[string]respond.Response) pageView {
+ 	pv := pageView{
+ 		Report: rep,
+ 		Banner: bannerView{
+@@ -89,7 +93,7 @@ func (r *Renderer) buildPage(rep *manifest.Report) pageView {
+ 		},
+ 		Run: runMeta(rep),
+ 		CSS: template.CSS(assets.ReportCSS),
+-		JS:  template.JS(assets.VimNavJSInline),
++		JS:  template.JS(assets.ReportJS),
+ 	}
+ 	for i, b := range rep.Blocks {
+ 		title := blockTitle(b)
+@@ -98,7 +102,7 @@ func (r *Renderer) buildPage(rep *manifest.Report) pageView {
+ 			Title:  title,
+ 			Anchor: fmt.Sprintf("sec-%d", i+1),
+ 		})
+-		pv.Blocks = append(pv.Blocks, r.renderBlock(i, b, title))
++		pv.Blocks = append(pv.Blocks, r.renderBlock(i, b, title, responses))
+ 	}
+ 	return pv
+ }
+@@ -106,7 +110,7 @@ func (r *Renderer) buildPage(rep *manifest.Report) pageView {
+ // renderBlock renders one block panel. Unknown block types and blocks whose
+ // template fails are routed to renderFallback so a single bad block degrades
+ // gracefully instead of blanking the whole report.
+-func (r *Renderer) renderBlock(idx int, b manifest.Block, title string) template.HTML {
++func (r *Renderer) renderBlock(idx int, b manifest.Block, title string, responses map[string]respond.Response) template.HTML {
+ 	bv := blockView{
+ 		Num:   fmt.Sprintf("%02d", idx+1),
+ 		ID:    fmt.Sprintf("sec-%d", idx+1),
+@@ -116,6 +120,12 @@ func (r *Renderer) renderBlock(idx int, b manifest.Block, title string) template
+ 	if b.Body != nil {
+ 		bv.Pills = b.Body.PanelPills()
+ 	}
++	if id := manifest.InteractiveID(b); id != "" {
++		if got, ok := responses[id]; ok {
++			answer := got
++			bv.Answer = &answer
++		}
++	}
+ 	if b.Body == nil {
+ 		return r.renderFallback(bv, b, "unknown block type "+strconv.Quote(b.Type))
+ 	}
+diff --git a/internal/render/templates/blocks.tmpl b/internal/render/templates/blocks.tmpl
+index 5b0946b..8d444f8 100644
+--- a/internal/render/templates/blocks.tmpl
++++ b/internal/render/templates/blocks.tmpl
+@@ -142,6 +142,63 @@
+ </section>
+ {{- end}}
+ 
++{{define "block-ask" -}}
++<section class="panel" data-vim-section id="{{.ID}}">
++{{template "panel-head" .}}
++<div class="panel-body">
++<div class="ask-prompt">{{md .Body.Prompt}}</div>
++{{if .Answer -}}
++<div class="ask-answered">▸ answered <b>{{.Answer.Value}}</b>{{with .Answer.At}} · {{.}}{{end}}</div>
++{{- else -}}
++{{$id := .Body.ID}}{{$mode := .Body.ResolvedMode}}
++<div class="ask-controls">
++{{if eq $mode "choice"}}{{range .Body.Options}}<button class="hd-btn hd-respond" data-block="{{$id}}" data-value="{{.}}">{{.}}</button>{{end}}
++{{else if eq $mode "yesno"}}<button class="hd-btn hd-respond ok" data-block="{{$id}}" data-value="yes">yes</button><button class="hd-btn hd-respond err" data-block="{{$id}}" data-value="no">no</button>
++{{else}}<input class="hd-input" id="ask-input-{{$id}}" type="text" placeholder="type your answer…" /><button class="hd-btn hd-respond" data-block="{{$id}}" data-input="ask-input-{{$id}}">submit</button>{{end}}
++</div>
++{{- end}}
++</div>
++</section>
++{{- end}}
++
++{{define "block-decision" -}}
++<section class="panel" data-vim-section id="{{.ID}}">
++{{template "panel-head" .}}
++{{with .Body.Prompt}}<div class="panel-body" style="padding-bottom:0"><div class="ask-prompt">{{md .}}</div></div>{{end}}
++<div class="compare">
++<div class="a"><h4><span class="tag">{{.Body.A.Tag}}</span> {{.Body.A.Title}}</h4><ul>{{range .Body.A.Items}}<li class="{{.Kind}}">{{.Text}}</li>{{end}}</ul></div>
++<div class="b"><h4><span class="tag">{{.Body.B.Tag}}</span> {{.Body.B.Title}}</h4><ul>{{range .Body.B.Items}}<li class="{{.Kind}}">{{.Text}}</li>{{end}}</ul></div>
++</div>
++<div class="panel-body">
++{{if .Answer -}}
++<div class="ask-answered">▸ decided <b>{{.Answer.Value}}</b>{{with .Answer.At}} · {{.}}{{end}}</div>
++{{- else -}}
++<div class="ask-controls">
++<button class="hd-btn hd-respond" data-block="{{.Body.ID}}" data-value="{{.Body.A.Tag}}">choose {{.Body.A.Tag}} · {{.Body.A.Title}}</button>
++<button class="hd-btn hd-respond" data-block="{{.Body.ID}}" data-value="{{.Body.B.Tag}}">choose {{.Body.B.Tag}} · {{.Body.B.Title}}</button>
++</div>
++{{- end}}
++</div>
++</section>
++{{- end}}
++
++{{define "block-approval" -}}
++<section class="panel" data-vim-section id="{{.ID}}">
++{{template "panel-head" .}}
++<div class="panel-body">
++{{with .Body.Prompt}}<div class="ask-prompt">{{md .}}</div>{{end}}
++{{if .Answer -}}
++<div class="ask-answered">▸ <b>{{.Answer.Value}}</b>{{with .Answer.At}} · {{.}}{{end}}</div>
++{{- else -}}
++<div class="ask-controls">
++<button class="hd-btn hd-respond ok" data-block="{{.Body.ID}}" data-value="approved">approve</button>
++<button class="hd-btn hd-respond err" data-block="{{.Body.ID}}" data-value="changes-requested">request changes</button>
++</div>
++{{- end}}
++</div>
++</section>
++{{- end}}
++
+ {{define "block-fallback" -}}
+ <section class="panel block-fallback" data-vim-section id="{{.ID}}">
+ <div class="panel-head"><span class="sigil" style="color:var(--tn-red)">!</span><span class="num">{{.Num}}</span> <span class="title-text">unrenderable block</span>
+diff --git a/internal/render/templates/page.tmpl b/internal/render/templates/page.tmpl
+index f16015e..2f8e4d8 100644
+--- a/internal/render/templates/page.tmpl
++++ b/internal/render/templates/page.tmpl
+@@ -76,6 +76,7 @@
+   <span class="seg pos">ln <span id="ln">1</span>:<span id="col">1</span></span>
+ </div>
+ 
++<script>window.HD_REPORT = { project: {{.Report.Project}}, run: {{.Report.ID}} };</script>
+ <script>{{.JS}}</script>
+ <script>
+   setInterval(() => {
+diff --git a/internal/respond/respond.go b/internal/respond/respond.go
+new file mode 100644
+index 0000000..195370d
+--- /dev/null
++++ b/internal/respond/respond.go
+@@ -0,0 +1,72 @@
++// Package respond manages responses.json — the file harness-deck writes into a
++// run directory to record the user's answers, decisions, and approvals so the
++// harness can pick them up on its next session.
++package respond
++
++import (
++	"encoding/json"
++	"errors"
++	"io/fs"
++	"os"
++	"path/filepath"
++	"time"
++)
++
++// FileName is the response file written alongside a report.json.
++const FileName = "responses.json"
++
++// Response is one recorded answer to an interactive block.
++type Response struct {
++	Block string `json:"block"` // the interactive block's id
++	Value string `json:"value"` // chosen option / answer text / approval verdict
++	Note  string `json:"note,omitempty"`
++	At    string `json:"at"` // RFC3339 timestamp
++}
++
++// File is the on-disk responses.json for one run.
++type File struct {
++	Run       string              `json:"run"`
++	Project   string              `json:"project"`
++	Updated   string              `json:"updated"`
++	Responses map[string]Response `json:"responses"`
++}
++
++// Load reads responses.json from a run directory. A missing file is not an
++// error — it returns an empty File ready to record into.
++func Load(dir string) (File, error) {
++	f := File{Responses: map[string]Response{}}
++	data, err := os.ReadFile(filepath.Join(dir, FileName))
++	if errors.Is(err, fs.ErrNotExist) {
++		return f, nil
++	}
++	if err != nil {
++		return f, err
++	}
++	if err := json.Unmarshal(data, &f); err != nil {
++		return f, err
++	}
++	if f.Responses == nil {
++		f.Responses = map[string]Response{}
++	}
++	return f, nil
++}
++
++// Record merges one response into a run directory's responses.json, creating
++// the file if needed, and returns the updated File.
++func Record(dir, project, run string, r Response) (File, error) {
++	f, err := Load(dir)
++	if err != nil {
++		return f, err
++	}
++	if r.At == "" {
++		r.At = time.Now().UTC().Format(time.RFC3339)
++	}
++	f.Run, f.Project, f.Updated = run, project, r.At
++	f.Responses[r.Block] = r
++
++	data, err := json.MarshalIndent(f, "", "  ")
++	if err != nil {
++		return f, err
++	}
++	return f, os.WriteFile(filepath.Join(dir, FileName), append(data, '\n'), 0o644)
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 1c9cc21..976e088 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -7,12 +7,15 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"html/template"
++	"log"
+ 	"net/http"
+ 	"time"
+ 
+ 	"github.com/TaylorFinklea/harness-deck/internal/assets"
+ 	"github.com/TaylorFinklea/harness-deck/internal/config"
++	"github.com/TaylorFinklea/harness-deck/internal/notify"
+ 	"github.com/TaylorFinklea/harness-deck/internal/render"
++	"github.com/TaylorFinklea/harness-deck/internal/respond"
+ 	"github.com/TaylorFinklea/harness-deck/internal/store"
+ )
+ 
+@@ -51,6 +54,7 @@ func New(cfg config.Config) (*Server, error) {
+ 	mux.HandleFunc("GET /api/reports", s.handleReports)
+ 	mux.HandleFunc("GET /events", s.handleEvents)
+ 	mux.HandleFunc("GET /r/{project}/{run}", s.handleReport)
++	mux.HandleFunc("POST /r/{project}/{run}/respond", s.handleRespond)
+ 	s.mux = mux
+ 	return s, nil
+ }
+@@ -90,14 +94,16 @@ func (s *Server) handleReports(w http.ResponseWriter, _ *http.Request) {
+ 	})
+ }
+ 
+-// handleReport renders one report to a full HTML page.
++// handleReport renders one report to a full HTML page, including any responses
++// already recorded for its interactive blocks.
+ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+-	rep, _, err := s.store.Get(r.PathValue("project"), r.PathValue("run"))
++	rep, entry, err := s.store.Get(r.PathValue("project"), r.PathValue("run"))
+ 	if err != nil {
+ 		http.Error(w, "report not found: "+err.Error(), http.StatusNotFound)
+ 		return
+ 	}
+-	html, err := s.renderer.Report(rep)
++	answers, _ := respond.Load(entry.Dir) // missing responses file is fine
++	html, err := s.renderer.Report(rep, answers.Responses)
+ 	if err != nil {
+ 		http.Error(w, "render failed: "+err.Error(), http.StatusInternalServerError)
+ 		return
+@@ -105,3 +111,45 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+ 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+ 	_, _ = w.Write(html)
+ }
++
++// respondRequest is the POST body for recording one answer.
++type respondRequest struct {
++	Block string `json:"block"`
++	Value string `json:"value"`
++	Note  string `json:"note"`
++}
++
++// handleRespond records the user's answer to an interactive block into the
++// run's responses.json, fires the notify command, and refreshes the dashboard.
++func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
++	project, run := r.PathValue("project"), r.PathValue("run")
++	_, entry, err := s.store.Get(project, run)
++	if err != nil {
++		http.Error(w, "report not found: "+err.Error(), http.StatusNotFound)
++		return
++	}
++	var req respondRequest
++	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++		http.Error(w, "bad request body: "+err.Error(), http.StatusBadRequest)
++		return
++	}
++	if req.Block == "" {
++		http.Error(w, "missing block id", http.StatusBadRequest)
++		return
++	}
++	if _, err := respond.Record(entry.Dir, project, run, respond.Response{
++		Block: req.Block, Value: req.Value, Note: req.Note,
++	}); err != nil {
++		http.Error(w, "could not record response: "+err.Error(), http.StatusInternalServerError)
++		return
++	}
++	if err := notify.Run(s.cfg.NotifyCommand, entry.Dir, project, run, req.Block); err != nil {
++		log.Printf("harness-deck: notify command failed: %v", err)
++	}
++	// Reindex so OpenAsks counts drop, and tell the dashboard to refresh.
++	s.store.Scan()
++	s.hub.broadcast("reports")
++
++	w.Header().Set("Content-Type", "application/json")
++	_, _ = w.Write([]byte(`{"ok":true}`))
++}
+diff --git a/internal/store/store.go b/internal/store/store.go
+index 98ff4e6..7a3a054 100644
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -16,12 +16,9 @@ import (
+ 
+ 	"github.com/TaylorFinklea/harness-deck/internal/config"
+ 	"github.com/TaylorFinklea/harness-deck/internal/manifest"
++	"github.com/TaylorFinklea/harness-deck/internal/respond"
+ )
+ 
+-// interactiveTypes are block types that pose a question to the user. Counting
+-// them gives a cheap "needs you" signal even before Phase 4 wires up responses.
+-var interactiveTypes = map[string]bool{"ask": true, "decision": true, "approval": true}
+-
+ // Entry is the indexed summary of one report. The full manifest is loaded
+ // on demand via Get.
+ type Entry struct {
+@@ -176,10 +173,19 @@ func loadEntry(path, source string) (Entry, error) {
+ 	if fi, statErr := os.Stat(path); statErr == nil {
+ 		e.ModTime = fi.ModTime()
+ 	}
++	// OpenAsks is the count of interactive blocks not yet answered in
++	// responses.json — the "needs you" signal for the inbox.
++	answers, _ := respond.Load(e.Dir)
+ 	for _, b := range rep.Blocks {
+-		if interactiveTypes[b.Type] {
+-			e.OpenAsks++
++		if !manifest.InteractiveTypes[b.Type] {
++			continue
++		}
++		if id := manifest.InteractiveID(b); id != "" {
++			if _, answered := answers.Responses[id]; answered {
++				continue
++			}
+ 		}
++		e.OpenAsks++
+ 	}
+ 	if e.Project == "" {
+ 		e.Project = "(unknown)"

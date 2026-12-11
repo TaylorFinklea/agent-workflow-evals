@@ -1,0 +1,678 @@
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 610e1dc..536c9c8 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -3,6 +3,7 @@
+ package server
+ 
+ import (
++	"context"
+ 	"embed"
+ 	"encoding/json"
+ 	"fmt"
+@@ -10,6 +11,7 @@ import (
+ 	"log"
+ 	"net/http"
+ 	"path/filepath"
++	"strings"
+ 	"sync"
+ 	"time"
+ 
+@@ -22,6 +24,7 @@ import (
+ 	"github.com/TaylorFinklea/harness-deck/internal/render"
+ 	"github.com/TaylorFinklea/harness-deck/internal/respond"
+ 	"github.com/TaylorFinklea/harness-deck/internal/store"
++	"github.com/TaylorFinklea/harness-deck/internal/usage"
+ )
+ 
+ //go:embed shell.html.tmpl
+@@ -43,6 +46,9 @@ type Server struct {
+ 	// when nil the push endpoints return 503 and the watcher skips notifying.
+ 	pushKeys *push.Keys
+ 	subs     *push.Store
++	// usage is the footer usage monitor, or nil when no usage providers are
++	// configured. Serve starts it; /api/usage serves its cached samples.
++	usage *usage.Monitor
+ 	// notifMu guards cfg.Notifications + cfg.PublicURL against concurrent
+ 	// reads from the watcher and writes from /api/notifications/* CRUD.
+ 	notifMu sync.RWMutex
+@@ -93,6 +99,14 @@ func New(cfg config.Config) (*Server, error) {
+ 	s := &Server{cfg: cfg, store: st, projects: pm, renderer: renderer, shell: shell, hub: newHub(), pushKeys: keys, subs: subs}
+ 	s.store.Scan(s.enabledRoots())
+ 
++	// Footer usage monitors (CodexBar-style). nil when no providers configured.
++	s.usage = usage.NewMonitor(usage.Build(usage.Options{
++		Providers:           cfg.Usage.Providers,
++		OpenRouterKey:       cfg.Usage.OpenRouterKey,
++		OpenCodeCookie:      cfg.Usage.OpenCodeCookie,
++		OpenCodeWorkspaceID: cfg.Usage.OpenCodeWorkspaceID,
++	}), time.Duration(cfg.Usage.RefreshSec)*time.Second)
++
+ 	mux := http.NewServeMux()
+ 	mux.HandleFunc("GET /{$}", s.handleShell)
+ 	mux.HandleFunc("GET /api/reports", s.handleReports)
+@@ -109,6 +123,7 @@ func New(cfg config.Config) (*Server, error) {
+ 	mux.HandleFunc("POST /r/{project}/{run}/unarchive", s.handleReportUnarchive)
+ 	mux.HandleFunc("DELETE /r/{project}/{run}", s.handleReportDelete)
+ 	mux.HandleFunc("GET /api/search", s.handleSearch)
++	mux.HandleFunc("GET /api/usage", s.handleUsage)
+ 	mux.HandleFunc("GET /api/push/vapid-key", s.handleVAPIDKey)
+ 	mux.HandleFunc("GET /api/push/status", s.handlePushStatus)
+ 	mux.HandleFunc("POST /api/push/subscribe", s.handlePushSubscribe)
+@@ -155,6 +170,7 @@ func (s *Server) Handler() http.Handler { return s.mux }
+ // reachable interface (e.g. a Tailscale address or "0.0.0.0") to expose the
+ // dashboard to a phone.
+ func (s *Server) Serve() error {
++	s.usage.Start(context.Background())
+ 	go s.watch(pollInterval)
+ 	addr := fmt.Sprintf("%s:%d", s.cfg.Bind, s.cfg.Port)
+ 	if s.cfg.TLS.Enabled() {
+@@ -172,9 +188,10 @@ func (s *Server) Serve() error {
+ func (s *Server) handleShell(w http.ResponseWriter, _ *http.Request) {
+ 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+ 	err := s.shell.ExecuteTemplate(w, "shell", struct {
+-		CSS                                      template.CSS
+-		VimJS, AppJS, MobileJS, TabsJS, SearchJS template.JS
+-		Favicon                                  template.URL
++		CSS                                               template.CSS
++		VimJS, AppJS, MobileJS, TabsJS, SearchJS, UsageJS template.JS
++		Favicon                                           template.URL
++		Addr                                              string
+ 	}{
+ 		CSS:      template.CSS(assets.DeckUICSS),
+ 		VimJS:    template.JS(assets.VimNavJSInline),
+@@ -182,13 +199,37 @@ func (s *Server) handleShell(w http.ResponseWriter, _ *http.Request) {
+ 		MobileJS: template.JS(assets.MobileJSInline),
+ 		TabsJS:   template.JS(assets.TabsJSInline),
+ 		SearchJS: template.JS(assets.SearchJSInline),
++		UsageJS:  template.JS(assets.UsageJSInline),
+ 		Favicon:  template.URL(assets.FaviconDataURI),
++		Addr:     statusAddr(s.cfg),
+ 	})
+ 	if err != nil {
+ 		http.Error(w, err.Error(), http.StatusInternalServerError)
+ 	}
+ }
+ 
++// handleUsage serves the cached footer usage samples (CodexBar-style). The
++// array is empty when no usage providers are configured; entries with ok:false
++// carry an err for diagnostics and are skipped by the footer.
++func (s *Server) handleUsage(w http.ResponseWriter, _ *http.Request) {
++	w.Header().Set("Content-Type", "application/json")
++	samples := s.usage.Samples() // nil-safe
++	if samples == nil {
++		samples = []usage.Sample{}
++	}
++	_ = json.NewEncoder(w).Encode(samples)
++}
++
++// statusAddr is the host:port shown in the footer — the dashboard's reachable
++// address, scheme stripped (the footer's previous value was hardcoded).
++func statusAddr(cfg config.Config) string {
++	u := cfg.BaseURL()
++	if i := strings.Index(u, "://"); i >= 0 {
++		return u[i+3:]
++	}
++	return u
++}
++
+ // handleManifest serves the PWA web app manifest.
+ func (s *Server) handleManifest(w http.ResponseWriter, _ *http.Request) {
+ 	w.Header().Set("Content-Type", "application/manifest+json")
+diff --git a/internal/usage/opencode.go b/internal/usage/opencode.go
+new file mode 100644
+index 0000000..fb5650c
+--- /dev/null
++++ b/internal/usage/opencode.go
+@@ -0,0 +1,138 @@
++package usage
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"net/http"
++	"net/url"
++	"regexp"
++	"strconv"
++	"strings"
++	"time"
++)
++
++// openCodeProvider reports OpenCode subscription-plan usage (rolling 5h +
++// weekly %), the CodexBar-style numbers. There is no OpenCode usage/balance
++// API (open feature request); the only source is the opencode.ai web app's
++// internal `_server` RPC, authenticated with the site's "auth" session cookie
++// (pasted into config; it is NOT in a tidy local file).
++//
++// FRAGILE BY DESIGN: the _server function IDs below are build fingerprints of
++// the opencode.ai frontend and CHANGE ON THEIR DEPLOYS. When they shift the
++// calls 404 and this provider degrades to OK:false (the footer simply drops
++// OpenCode) — update the consts here, or override the workspace id via config
++// to skip the first lookup. The session cookie also expires and must be
++// re-pasted.
++type openCodeProvider struct {
++	cookie      string
++	workspaceID string
++}
++
++func (openCodeProvider) Tool() string  { return "opencode" }
++func (openCodeProvider) Label() string { return "OC" }
++
++// opencode.ai _server build-fingerprint IDs (see the fragility note above).
++const (
++	openCodeWorkspacesHash   = "def39973159c7f0483d8793a822b8dbb10d067e12c65455fcb4608459ba0234f"
++	openCodeSubscriptionHash = "7abeebee372f304e050aaaf92be863f4a86490e382f8c79db68fd94040d691b4"
++)
++
++var (
++	reOpenCodeWrk  = regexp.MustCompile(`wrk_[A-Za-z0-9]+`)
++	reUsagePercent = regexp.MustCompile(`"usagePercent"\s*:\s*([0-9.]+)`)
++	reResetInSec   = regexp.MustCompile(`"resetInSec"\s*:\s*([0-9]+)`)
++)
++
++func (o openCodeProvider) Sample(ctx context.Context) Sample {
++	if o.cookie == "" {
++		return Sample{Err: "no opencode cookie (paste the opencode.ai 'auth' cookie into usage.opencode_cookie)"}
++	}
++	wrk := o.workspaceID
++	if wrk == "" {
++		body, err := o.serverGet(ctx, openCodeWorkspacesHash, "")
++		if err != nil {
++			return Sample{Err: "workspace lookup: " + err.Error()}
++		}
++		if m := reOpenCodeWrk.FindString(body); m != "" {
++			wrk = m
++		} else {
++			return Sample{Err: "no workspace id in opencode response (hash may be stale)"}
++		}
++	}
++
++	body, err := o.serverGet(ctx, openCodeSubscriptionHash, `["`+wrk+`"]`)
++	if err != nil {
++		return Sample{Err: "usage lookup: " + err.Error()}
++	}
++	rp, rsec, ok := extractOpenCodeUsage(body, "rollingUsage")
++	if !ok {
++		return Sample{Err: "no rollingUsage in opencode response (hash may be stale)"}
++	}
++	s := Sample{OK: true, Kind: KindWindow, Percent: pct(rp)}
++	if rsec > 0 {
++		s.ResetAt = nowUTC().Add(time.Duration(rsec) * time.Second).Format(time.RFC3339)
++	}
++	if wp, wsec, ok := extractOpenCodeUsage(body, "weeklyUsage"); ok {
++		d := fmt.Sprintf("weekly %.0f%%", wp)
++		if wsec > 0 {
++			d += " · resets " + nowUTC().Add(time.Duration(wsec)*time.Second).Local().Format("Mon 15:04")
++		}
++		s.Detail = d
++	}
++	return s
++}
++
++// serverGet calls an opencode.ai _server function by its build-fingerprint id,
++// with the session cookie and the browser headers the endpoint requires.
++func (o openCodeProvider) serverGet(ctx context.Context, id, args string) (string, error) {
++	u := "https://opencode.ai/_server?id=" + id
++	if args != "" {
++		u += "&args=" + url.QueryEscape(args)
++	}
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
++	if err != nil {
++		return "", err
++	}
++	req.Header.Set("Cookie", "auth="+o.cookie)
++	req.Header.Set("X-Server-Id", id)
++	req.Header.Set("Origin", "https://opencode.ai")
++	req.Header.Set("Referer", "https://opencode.ai/")
++	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
++	req.Header.Set("Accept", "*/*")
++	resp, err := httpClient.Do(req)
++	if err != nil {
++		return "", err
++	}
++	defer resp.Body.Close()
++	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
++	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++		return "", &httpError{status: resp.StatusCode, body: string(body)}
++	}
++	return string(body), nil
++}
++
++// extractOpenCodeUsage finds a named usage block (rollingUsage / weeklyUsage)
++// in the _server response and pulls its usagePercent + resetInSec. The body is
++// text/javascript, not guaranteed clean JSON, so this is a tolerant scan rather
++// than a struct decode.
++func extractOpenCodeUsage(body, key string) (percent float64, resetSec int64, ok bool) {
++	idx := strings.Index(body, `"`+key+`"`)
++	if idx < 0 {
++		return 0, 0, false
++	}
++	end := idx + 300
++	if end > len(body) {
++		end = len(body)
++	}
++	seg := body[idx:end]
++	pm := reUsagePercent.FindStringSubmatch(seg)
++	if pm == nil {
++		return 0, 0, false
++	}
++	percent, _ = strconv.ParseFloat(pm[1], 64)
++	if rm := reResetInSec.FindStringSubmatch(seg); rm != nil {
++		resetSec, _ = strconv.ParseInt(rm[1], 10, 64)
++	}
++	return percent, resetSec, true
++}
+diff --git a/internal/usage/openrouter.go b/internal/usage/openrouter.go
+new file mode 100644
+index 0000000..8b61a8d
+--- /dev/null
++++ b/internal/usage/openrouter.go
+@@ -0,0 +1,75 @@
++package usage
++
++import (
++	"context"
++	"fmt"
++)
++
++// openRouterProvider reads OpenRouter key usage via the documented
++// GET /api/v1/key endpoint (a plain bearer GET). It reports a credit/spend
++// budget — OpenRouter has no time-window rate-limit reset (limit_reset is a
++// cadence word, not a timestamp), so Kind is budget.
++type openRouterProvider struct {
++	key string
++}
++
++func (openRouterProvider) Tool() string  { return "openrouter" }
++func (openRouterProvider) Label() string { return "OR" }
++
++// openRouterURL is the key-status endpoint, indirected for tests.
++var openRouterURL = "https://openrouter.ai/api/v1/key"
++
++type openRouterKeyResp struct {
++	Data struct {
++		Usage          float64  `json:"usage"`
++		UsageDaily     float64  `json:"usage_daily"`
++		UsageWeekly    float64  `json:"usage_weekly"`
++		UsageMonthly   float64  `json:"usage_monthly"`
++		Limit          *float64 `json:"limit"`
++		LimitRemaining *float64 `json:"limit_remaining"`
++		IsFreeTier     bool     `json:"is_free_tier"`
++	} `json:"data"`
++}
++
++func (o openRouterProvider) Sample(ctx context.Context) Sample {
++	if o.key == "" {
++		return Sample{Err: "no OpenRouter key (set usage.openrouter_key or $OPENROUTER_API_KEY)"}
++	}
++	var r openRouterKeyResp
++	err := getJSON(ctx, openRouterURL,
++		map[string]string{"Authorization": "Bearer " + o.key}, &r)
++	if err != nil {
++		return Sample{Err: err.Error()}
++	}
++	d := r.Data
++
++	s := Sample{OK: true, Kind: KindBudget}
++	detail := fmt.Sprintf("today %s · wk %s · mo %s",
++		money(d.UsageDaily), money(d.UsageWeekly), money(d.UsageMonthly))
++	if d.Limit != nil && *d.Limit > 0 {
++		used := d.Usage / *d.Limit * 100
++		s.Percent = pct(used)
++		remaining := *d.Limit - d.Usage
++		if d.LimitRemaining != nil {
++			remaining = *d.LimitRemaining
++		}
++		s.Text = money(remaining) + " left"
++		detail += fmt.Sprintf(" · %.0f%% of %s", used, money(*d.Limit))
++	} else {
++		s.Text = money(d.UsageMonthly) + "/mo"
++		detail += " · uncapped"
++	}
++	if d.IsFreeTier {
++		detail += " · free tier"
++	}
++	s.Detail = detail
++	return s
++}
++
++// money formats a dollar amount compactly: whole dollars drop the cents.
++func money(v float64) string {
++	if v == float64(int64(v)) {
++		return fmt.Sprintf("$%d", int64(v))
++	}
++	return fmt.Sprintf("$%.2f", v)
++}
+diff --git a/internal/usage/usage.go b/internal/usage/usage.go
+new file mode 100644
+index 0000000..d93e6fc
+--- /dev/null
++++ b/internal/usage/usage.go
+@@ -0,0 +1,326 @@
++// Package usage reads AI coding-tool usage — rate-limit windows or
++// credit/spend — from each tool's local files and HTTP APIs, and exposes a
++// normalized snapshot the dashboard footer renders (CodexBar-style).
++//
++// Each tool is a Provider. A Monitor refreshes the enabled providers on an
++// interval and caches the latest Sample per tool; the server serves the cache
++// at GET /api/usage. Everything is opt-in (config lists the providers) because
++// several providers read credentials or hit the network — nothing happens for
++// a tool that isn't listed.
++//
++// Zero external dependencies, like the rest of harness-deck: providers use
++// os.ReadFile / os/exec / net/http and encoding/json only. Parsing is lenient
++// (the on-disk JSONL/JSON schemas are undocumented and drift) — a provider that
++// can't read its source returns Sample{OK: false} and is simply omitted from
++// the footer rather than erroring.
++package usage
++
++import (
++	"context"
++	"encoding/json"
++	"io"
++	"net/http"
++	"os"
++	"sort"
++	"strings"
++	"sync"
++	"time"
++)
++
++// Kind distinguishes the two shapes of usage a footer segment renders.
++type Kind string
++
++const (
++	// KindWindow is a rate-limit window: Percent used (0–100) + ResetAt.
++	KindWindow Kind = "window"
++	// KindBudget is cumulative spend / a credit balance: Text carries it.
++	KindBudget Kind = "budget"
++)
++
++// Sample is one provider's latest reading, normalized for the footer. A
++// provider with no data this cycle returns {OK: false} (Err explains why, for
++// diagnostics — it is not shown to the user).
++type Sample struct {
++	Tool    string   `json:"tool"`               // stable id: "codex", "claude-code", …
++	Label   string   `json:"label"`              // short footer label: "CX", "CC", …
++	OK      bool     `json:"ok"`                 // data available this cycle
++	Kind    Kind     `json:"kind,omitempty"`     // window | budget
++	Percent *float64 `json:"percent,omitempty"`  // 0–100 used (window kind)
++	ResetAt string   `json:"reset_at,omitempty"` // RFC3339 reset (window kind)
++	Text    string   `json:"text,omitempty"`     // short value (budget kind), e.g. "$12.30"
++	Detail  string   `json:"detail,omitempty"`   // tooltip: secondary window, plan, breakdown
++	Err     string   `json:"err,omitempty"`      // why OK is false (diagnostics only)
++	Updated string   `json:"updated,omitempty"`  // RFC3339 fetch time
++}
++
++// Provider reads one tool's usage. Sample should honor ctx for timeouts; the
++// Monitor calls providers concurrently but never the same provider twice at
++// once, so a provider needs no internal locking.
++type Provider interface {
++	Tool() string
++	Label() string
++	Sample(ctx context.Context) Sample
++}
++
++// Options configures which providers Build constructs and supplies their
++// credentials. Mirrors config.UsageConfig but keeps this package decoupled
++// from config (the server translates).
++type Options struct {
++	Providers           []string // enabled tool ids, in display order
++	OpenRouterKey       string   // else $OPENROUTER_API_KEY
++	OpenCodeCookie      string   // opencode.ai "auth" session cookie
++	OpenCodeWorkspaceID string   // optional override when _server lookup breaks
++}
++
++// Build constructs the providers named in o.Providers, in order. Unknown names
++// are ignored. The OpenRouter key falls back to $OPENROUTER_API_KEY.
++func Build(o Options) []Provider {
++	orKey := o.OpenRouterKey
++	if orKey == "" {
++		orKey = os.Getenv("OPENROUTER_API_KEY")
++	}
++	var ps []Provider
++	for _, name := range o.Providers {
++		switch strings.TrimSpace(name) {
++		case "codex":
++			ps = append(ps, &codexProvider{})
++		case "openrouter":
++			ps = append(ps, &openRouterProvider{key: orKey})
++		case "claude-code", "claude":
++			ps = append(ps, &claudeProvider{})
++		case "copilot":
++			ps = append(ps, &copilotProvider{})
++		case "opencode":
++			ps = append(ps, &openCodeProvider{cookie: o.OpenCodeCookie, workspaceID: o.OpenCodeWorkspaceID})
++		}
++	}
++	return ps
++}
++
++// Monitor refreshes a set of providers on an interval and caches the latest
++// Sample for each. Safe for concurrent use.
++type Monitor struct {
++	providers []Provider
++	interval  time.Duration
++
++	mu      sync.RWMutex
++	samples map[string]Sample
++}
++
++// NewMonitor returns a Monitor over the given providers. A non-positive
++// interval defaults to 60s. Returns nil when there are no providers, so the
++// caller can treat "usage disabled" as a nil monitor.
++func NewMonitor(providers []Provider, interval time.Duration) *Monitor {
++	if len(providers) == 0 {
++		return nil
++	}
++	if interval <= 0 {
++		interval = 60 * time.Second
++	}
++	return &Monitor{providers: providers, interval: interval, samples: map[string]Sample{}}
++}
++
++// Start refreshes once immediately, then on every interval until ctx is done.
++// Non-blocking: it launches a background goroutine. Safe to call on a nil
++// Monitor (no-op).
++func (m *Monitor) Start(ctx context.Context) {
++	if m == nil {
++		return
++	}
++	go func() {
++		m.refresh(ctx)
++		t := time.NewTicker(m.interval)
++		defer t.Stop()
++		for {
++			select {
++			case <-ctx.Done():
++				return
++			case <-t.C:
++				m.refresh(ctx)
++			}
++		}
++	}()
++}
++
++// refresh samples every provider concurrently (each bounded by perSampleTimeout)
++// and commits the results.
++func (m *Monitor) refresh(ctx context.Context) {
++	const perSampleTimeout = 12 * time.Second
++	results := make([]Sample, len(m.providers))
++	var wg sync.WaitGroup
++	for i, p := range m.providers {
++		wg.Add(1)
++		go func(i int, p Provider) {
++			defer wg.Done()
++			sctx, cancel := context.WithTimeout(ctx, perSampleTimeout)
++			defer cancel()
++			s := p.Sample(sctx)
++			s.Tool, s.Label = p.Tool(), p.Label()
++			s.Updated = nowUTC().Format(time.RFC3339)
++			results[i] = s
++		}(i, p)
++	}
++	wg.Wait()
++	m.mu.Lock()
++	for _, s := range results {
++		m.samples[s.Tool] = s
++	}
++	m.mu.Unlock()
++}
++
++// Samples returns the latest sample for each provider in display order. A
++// provider not yet sampled is omitted. Safe on a nil Monitor (returns nil).
++func (m *Monitor) Samples() []Sample {
++	if m == nil {
++		return nil
++	}
++	m.mu.RLock()
++	defer m.mu.RUnlock()
++	out := make([]Sample, 0, len(m.providers))
++	for _, p := range m.providers {
++		if s, ok := m.samples[p.Tool()]; ok {
++			out = append(out, s)
++		}
++	}
++	return out
++}
++
++// --- shared provider helpers ---
++
++// nowUTC is the clock, indirected so tests can pin reset-window math.
++var nowUTC = func() time.Time { return time.Now().UTC() }
++
++// httpClient is the shared client for the HTTP-backed providers. Per-request
++// deadlines come from the context; this timeout is a backstop.
++var httpClient = &http.Client{Timeout: 15 * time.Second}
++
++// getJSON performs an authenticated GET and decodes the JSON body into v.
++// headers are applied verbatim. A non-2xx status is an error.
++func getJSON(ctx context.Context, url string, headers map[string]string, v any) error {
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
++	if err != nil {
++		return err
++	}
++	for k, val := range headers {
++		req.Header.Set(k, val)
++	}
++	resp, err := httpClient.Do(req)
++	if err != nil {
++		return err
++	}
++	defer resp.Body.Close()
++	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
++	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++		return &httpError{status: resp.StatusCode, body: string(body)}
++	}
++	return json.Unmarshal(body, v)
++}
++
++type httpError struct {
++	status int
++	body   string
++}
++
++func (e *httpError) Error() string {
++	b := e.body
++	if len(b) > 160 {
++		b = b[:160]
++	}
++	return "http " + itoa(e.status) + ": " + b
++}
++
++func itoa(n int) string {
++	if n == 0 {
++		return "0"
++	}
++	var b [12]byte
++	i := len(b)
++	neg := n < 0
++	if neg {
++		n = -n
++	}
++	for n > 0 {
++		i--
++		b[i] = byte('0' + n%10)
++		n /= 10
++	}
++	if neg {
++		i--
++		b[i] = '-'
++	}
++	return string(b[i:])
++}
++
++// home returns the user's home directory, or "" if it can't be resolved.
++func home() string {
++	h, err := os.UserHomeDir()
++	if err != nil {
++		return ""
++	}
++	return h
++}
++
++// readJSONFile reads and decodes a JSON file into v.
++func readJSONFile(path string, v any) error {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return err
++	}
++	return json.Unmarshal(data, v)
++}
++
++// pct returns a pointer to a percentage clamped to [0,100].
++func pct(p float64) *float64 {
++	if p < 0 {
++		p = 0
++	}
++	if p > 100 {
++		p = 100
++	}
++	return &p
++}
++
++// newestFirst sorts file paths by modification time, newest first; unreadable
++// files sort last. Used by the local-file providers to find the latest data.
++func newestFirst(paths []string) {
++	mod := func(p string) int64 {
++		fi, err := os.Stat(p)
++		if err != nil {
++			return -1
++		}
++		return fi.ModTime().UnixNano()
++	}
++	sort.Slice(paths, func(i, j int) bool { return mod(paths[i]) > mod(paths[j]) })
++}
++
++// jsonlLinesReverse returns the lines of a (possibly large) file, last line
++// first, so a provider can find the most-recent matching record without
++// scanning the whole thing into structs.
++func jsonlLinesReverse(path string) [][]byte {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return nil
++	}
++	lines := splitLines(data)
++	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
++		lines[i], lines[j] = lines[j], lines[i]
++	}
++	return lines
++}
++
++func splitLines(data []byte) [][]byte {
++	var out [][]byte
++	start := 0
++	for i := 0; i < len(data); i++ {
++		if data[i] == '\n' {
++			if i > start {
++				out = append(out, data[start:i])
++			}
++			start = i + 1
++		}
++	}
++	if start < len(data) {
++		out = append(out, data[start:])
++	}
++	return out
++}

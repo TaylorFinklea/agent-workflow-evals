@@ -1,0 +1,14 @@
+{
+  "id": "hd-006",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "d36596fb97025a610e7628d5d2cc6eee0844cbbc",
+  "fixing_commit": "30a781125f4820146c0c70fc3424e0292eb5f4d1",
+  "clean": false,
+  "security_sensitive": true,
+  "defects": [
+    "herdr.Client.Send (internal/herdr/herdr.go) passes the user-supplied answer text (and pane id) as positional argv to `herdr pane run` with no '--' terminator and no check for a leading '-', so an answer beginning with '-' is parsed by the CLI as a flag (argument/flag injection) instead of being typed into the pane."
+  ],
+  "chosen_because": "Security: argv flag injection from free user input into an external CLI; the commit's own comment notes there is no '--' separator, so the risk is visible in the diff.",
+  "diff_scope": "full"
+}

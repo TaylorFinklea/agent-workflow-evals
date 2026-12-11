@@ -1,0 +1,12 @@
+{
+  "id": "hd-c03",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "28be1b0f96abef2c2760beb68d2cd2684912c91c",
+  "fixing_commit": null,
+  "clean": true,
+  "security_sensitive": false,
+  "defects": [],
+  "chosen_because": "Adds report templates for `harness-deck new --template` (258 source lines); all 234 added source lines still blame to this commit at origin/main, new.go and templates.go were never touched again, and later main.go commits (8a32cf8, 70f69c1, 12509e7) are features that changed other lines.",
+  "diff_scope": "source files only: cmd/harness-deck/main.go, cmd/harness-deck/new.go, cmd/harness-deck/templates.go"
+}

@@ -1,0 +1,12 @@
+{
+  "id": "hd-c02",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "d3de13b3d6575408eeff4b66a927098e6db29acb",
+  "fixing_commit": null,
+  "clean": true,
+  "security_sensitive": false,
+  "defects": [],
+  "chosen_because": "Adds a tags[] report field, JQL list-membership queries and chip rendering (~130 Go/JS lines); all 124 added non-test Go/JS lines still blame to this commit at origin/main and no later fix-titled commit touches its files (the only later touch, ccecdb9, changed other lines).",
+  "diff_scope": "source files only: internal/manifest/manifest.go, internal/manifest/validate.go, internal/query/eval.go, internal/query/query.go, internal/render/render.go, internal/render/templates/page.tmpl, internal/server/search.go, internal/store/store.go"
+}

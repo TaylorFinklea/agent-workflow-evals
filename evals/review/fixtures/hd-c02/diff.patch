@@ -1,0 +1,300 @@
+diff --git a/internal/manifest/manifest.go b/internal/manifest/manifest.go
+index 9621024..db8645e 100644
+--- a/internal/manifest/manifest.go
++++ b/internal/manifest/manifest.go
+@@ -27,6 +27,7 @@ type Report struct {
+ 	Status  string          `json:"status"`            // draft | awaiting-review | answered | done
+ 	Created string          `json:"created"`           // RFC3339 timestamp
+ 	Verdict string          `json:"verdict,omitempty"` // free-text headline conclusion
++	Tags    []string        `json:"tags,omitempty"`    // optional searchable labels, e.g. ["devops","backend"]
+ 	Meta    []KV            `json:"meta,omitempty"`    // ordered run metadata (tokens, cost, …)
+ 	Related []RelatedReport `json:"related,omitempty"` // cross-report links rendered as a "related" panel
+ 	// Archived is a soft-delete flag: true hides the report from every
+diff --git a/internal/manifest/validate.go b/internal/manifest/validate.go
+index 2d5fe94..20f1973 100644
+--- a/internal/manifest/validate.go
++++ b/internal/manifest/validate.go
+@@ -4,6 +4,7 @@ import (
+ 	"bytes"
+ 	"encoding/json"
+ 	"fmt"
++	"strings"
+ 	"time"
+ )
+ 
+@@ -59,6 +60,11 @@ func (r *Report) Validate() []Problem {
+ 			add(fmt.Sprintf("meta[%d]", i), "missing key")
+ 		}
+ 	}
++	for i, tag := range r.Tags {
++		if strings.TrimSpace(tag) == "" {
++			add(fmt.Sprintf("tags[%d]", i), "empty tag")
++		}
++	}
+ 	for i, rel := range r.Related {
+ 		if rel.ID == "" {
+ 			add(fmt.Sprintf("related[%d]", i), "missing id")
+diff --git a/internal/query/eval.go b/internal/query/eval.go
+index 7f19175..35a1fa5 100644
+--- a/internal/query/eval.go
++++ b/internal/query/eval.go
+@@ -7,12 +7,16 @@ import (
+ )
+ 
+ // eval evaluates a structural clause against rec. The created field is a time
+-// comparison; all other fields are string comparisons per the value-semantics
+-// table (= EqualFold, ~ Contains, IN fold-against-list, …).
++// comparison; list fields (e.g. tags) use existential semantics; all other
++// fields are string comparisons per the value-semantics table (= EqualFold,
++// ~ Contains, IN fold-against-list, …).
+ func (n fieldPred) eval(rec Record, now time.Time) bool {
+ 	if n.field == "created" {
+ 		return evalCreated(rec.Field("created"), n.op, n.values[0], now)
+ 	}
++	if listFields[n.field] {
++		return evalList(rec.Fields(n.field), n.op, n.values)
++	}
+ 	got := rec.Field(n.field)
+ 	switch n.op {
+ 	case opEq:
+@@ -31,6 +35,60 @@ func (n fieldPred) eval(rec Record, now time.Time) bool {
+ 	return false
+ }
+ 
++// evalList applies existential semantics to a multi-value field. For positive
++// operators (=, ~, IN) the clause matches when ANY value in vals satisfies it;
++// for negative operators (!=, !~, NOT IN) the clause matches when NO value
++// satisfies the positive counterpart (i.e. every value must fail).
++func evalList(vals []string, op operator, queryVals []string) bool {
++	switch op {
++	case opEq:
++		for _, v := range vals {
++			if strings.EqualFold(v, queryVals[0]) {
++				return true
++			}
++		}
++		return false
++	case opNe:
++		for _, v := range vals {
++			if strings.EqualFold(v, queryVals[0]) {
++				return false
++			}
++		}
++		return true
++	case opTilde:
++		lower := strings.ToLower(queryVals[0])
++		for _, v := range vals {
++			if strings.Contains(strings.ToLower(v), lower) {
++				return true
++			}
++		}
++		return false
++	case opNTild:
++		lower := strings.ToLower(queryVals[0])
++		for _, v := range vals {
++			if strings.Contains(strings.ToLower(v), lower) {
++				return false
++			}
++		}
++		return true
++	case opIn:
++		for _, v := range vals {
++			if foldIn(v, queryVals) {
++				return true
++			}
++		}
++		return false
++	case opNotIn:
++		for _, v := range vals {
++			if foldIn(v, queryVals) {
++				return false
++			}
++		}
++		return true
++	}
++	return false
++}
++
+ // foldIn reports whether got case-insensitively equals any value in list.
+ func foldIn(got string, list []string) bool {
+ 	for _, v := range list {
+diff --git a/internal/query/query.go b/internal/query/query.go
+index a240200..5f3fb84 100644
+--- a/internal/query/query.go
++++ b/internal/query/query.go
+@@ -24,9 +24,12 @@ import (
+ // is expected to be fetched lazily and memoized by the caller, since it can
+ // require opening the full report.
+ type Record interface {
+-	// Field returns the value for one of the known field names:
++	// Field returns the value for one of the known single-value field names:
+ 	// "status","project","kind","scope","harness","title","agent","verdict","created".
+ 	Field(name string) string
++	// Fields returns all values for a multi-value field (e.g. "tags").
++	// Returns nil for single-value fields or unknown names.
++	Fields(name string) []string
+ 	// Text returns the metadata+body searchable text (lazy).
+ 	Text() string
+ }
+@@ -128,6 +131,7 @@ var fields = map[string]fieldSpec{
+ 	"project": {"project", []operator{opEq, opNe, opTilde, opNTild, opIn, opNotIn}},
+ 	"kind":    {"kind", []operator{opEq, opNe, opTilde, opNTild, opIn, opNotIn}},
+ 	"scope":   {"scope", []operator{opEq, opNe, opTilde, opNTild, opIn, opNotIn}},
++	"tags":    {"tags", []operator{opEq, opNe, opTilde, opNTild, opIn, opNotIn}},
+ 	"harness": {"harness", []operator{opEq, opNe, opTilde, opNTild, opIn, opNotIn}},
+ 	"title":   {"title", []operator{opTilde, opNTild, opEq, opNe}},
+ 	"agent":   {"agent", []operator{opEq, opNe, opTilde, opNTild, opIn, opNotIn}},
+@@ -136,7 +140,14 @@ var fields = map[string]fieldSpec{
+ }
+ 
+ // fieldOrder is the canonical field order surfaced to autocomplete (Schema).
+-var fieldOrder = []string{"status", "project", "kind", "scope", "harness", "title", "agent", "verdict", "created"}
++var fieldOrder = []string{"status", "project", "kind", "scope", "tags", "harness", "title", "agent", "verdict", "created"}
++
++// listFields is the set of field names that hold multiple values (e.g. tags).
++// The evaluator applies existential semantics for these: = / IN match when ANY
++// value satisfies; != / NOT IN match when NO value satisfies.
++var listFields = map[string]bool{
++	"tags": true,
++}
+ 
+ // FieldSchema is one field's public autocomplete vocabulary: its name and the
+ // operators valid on it, in canonical order.
+diff --git a/internal/render/render.go b/internal/render/render.go
+index 8dc0b01..6ccb70f 100644
+--- a/internal/render/render.go
++++ b/internal/render/render.go
+@@ -59,6 +59,7 @@ func (r *Renderer) Report(rep *manifest.Report, responses map[string]respond.Res
+ type pageView struct {
+ 	Report *manifest.Report
+ 	Banner bannerView
++	Tags   []string // from rep.Tags; rendered as chips below the banner title
+ 	TOC    []tocItem
+ 	Run    []manifest.KV // sidebar "run" metadata section
+ 	// OpenAsks summarizes the unanswered interactive blocks for the
+@@ -123,6 +124,7 @@ func (r *Renderer) buildPage(rep *manifest.Report, responses map[string]respond.
+ 			Verdict: rep.Verdict,
+ 			Meta:    bannerMeta(rep),
+ 		},
++		Tags:    rep.Tags,
+ 		Run:     runMeta(rep),
+ 		Live:    rep.Live,
+ 		CSS:     template.CSS(assets.ReportCSS),
+diff --git a/internal/render/templates/page.tmpl b/internal/render/templates/page.tmpl
+index 94a53b0..7d9ed2e 100644
+--- a/internal/render/templates/page.tmpl
++++ b/internal/render/templates/page.tmpl
+@@ -90,6 +90,7 @@
+       <div>
+         {{with .Banner.Kicker}}<div class="kicker">{{.}}</div>{{end}}
+         <h1>{{with .Banner.Scope}}<span class="scope">{{.}}</span> {{end}}{{.Banner.Title}}</h1>
++        {{if .Tags}}<div class="report-tags">{{range .Tags}}<span class="report-tag">{{.}}</span>{{end}}</div>{{end}}
+       </div>
+       <div class="meta">
+         {{range .Banner.Meta}}<div><b>{{.Key}}</b> {{.Value}}</div>
+diff --git a/internal/server/search.go b/internal/server/search.go
+index 93a90db..6e82b7a 100644
+--- a/internal/server/search.go
++++ b/internal/server/search.go
+@@ -47,7 +47,7 @@ type searchRecord struct {
+ 	known bool // whether text has been computed yet
+ }
+ 
+-// Field returns the indexed value for one of the known query field names.
++// Field returns the indexed value for one of the known single-value query field names.
+ func (r *searchRecord) Field(name string) string {
+ 	switch name {
+ 	case "status":
+@@ -72,6 +72,16 @@ func (r *searchRecord) Field(name string) string {
+ 	return ""
+ }
+ 
++// Fields returns the values for a multi-value field. Only "tags" is multi-valued;
++// all other names return nil.
++func (r *searchRecord) Fields(name string) []string {
++	switch name {
++	case "tags":
++		return r.e.Tags
++	}
++	return nil
++}
++
+ // Text returns the metadata+body searchable text, computing it lazily on the
+ // first call and reusing it thereafter. Body text comes from Entry.SearchText,
+ // which is precomputed at scan time — no per-query disk read is needed.
+@@ -87,6 +97,10 @@ func (r *searchRecord) Text() string {
+ 			b.WriteByte('\n')
+ 		}
+ 	}
++	if len(r.e.Tags) > 0 {
++		b.WriteString(strings.Join(r.e.Tags, " "))
++		b.WriteByte('\n')
++	}
+ 	b.WriteString(r.e.SearchText)
+ 	r.text = b.String()
+ 	return r.text
+@@ -167,7 +181,7 @@ func scoreSurvivor(rec *searchRecord, hasText bool, terms []string) searchHit {
+ 	}
+ 
+ 	// Metadata pass — cheap, against fields already in the index.
+-	for _, field := range []string{e.Title, e.Project, e.Kind, e.Status, e.Harness, e.Agent, e.Verdict} {
++	for _, field := range []string{e.Title, e.Project, e.Kind, e.Status, e.Harness, e.Agent, e.Verdict, strings.Join(e.Tags, " ")} {
+ 		lower := strings.ToLower(field)
+ 		for _, term := range terms {
+ 			if field != "" && strings.Contains(lower, strings.ToLower(term)) {
+@@ -255,6 +269,7 @@ func (s *Server) handleSearchSchema(w http.ResponseWriter, _ *http.Request) {
+ 		"project": distinctValues(s, func(e store.Entry) string { return e.Project }),
+ 		"kind":    distinctValues(s, func(e store.Entry) string { return e.Kind }),
+ 		"scope":   distinctValues(s, func(e store.Entry) string { return e.Scope }),
++		"tags":    distinctTagValues(s),
+ 		"harness": distinctValues(s, func(e store.Entry) string { return e.Harness }),
+ 	}
+ 
+@@ -287,3 +302,26 @@ func distinctValues(s *Server, pick func(store.Entry) string) []string {
+ 	sort.Strings(out)
+ 	return out
+ }
++
++// distinctTagValues collects the distinct non-empty tag values across every
++// non-archived entry's Tags slice, sorted. It backs the autocomplete value
++// list for the "tags" field.
++func distinctTagValues(s *Server) []string {
++	seen := map[string]struct{}{}
++	for _, e := range s.store.Entries() {
++		if e.Archived {
++			continue
++		}
++		for _, tag := range e.Tags {
++			if tag != "" {
++				seen[tag] = struct{}{}
++			}
++		}
++	}
++	out := make([]string, 0, len(seen))
++	for v := range seen {
++		out = append(out, v)
++	}
++	sort.Strings(out)
++	return out
++}
+diff --git a/internal/store/store.go b/internal/store/store.go
+index 0debad6..649fef8 100644
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -32,6 +32,7 @@ type Entry struct {
+ 	Status      string    `json:"status"`
+ 	Created     string    `json:"created"`
+ 	Verdict     string    `json:"verdict"`
++	Tags        []string  `json:"tags,omitempty"`
+ 	Source      string    `json:"source"` // "central" or "project"
+ 	Blocks      int       `json:"blocks"`
+ 	OpenAsks    int       `json:"open_asks"`
+@@ -246,7 +247,7 @@ func loadEntry(path, source string) (Entry, string, error) {
+ 		Project: rep.Project, Run: rep.ID, Harness: rep.Harness, Agent: rep.Agent,
+ 		Title: rep.Title, Kind: rep.Kind, Scope: rep.Scope, Status: rep.Status, Created: rep.Created,
+ 		Verdict: rep.Verdict, Source: source, Blocks: len(rep.Blocks),
+-		Archived: rep.Archived, Live: rep.Live,
++		Tags: rep.Tags, Archived: rep.Archived, Live: rep.Live,
+ 		Dir: filepath.Dir(path), Path: path,
+ 		SearchText: manifest.BlockText(rep),
+ 	}
