@@ -1,0 +1,1177 @@
+{
+ "hd-001/neon-high": {
+  "total_claims": 5,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": true,
+  "note": "Claim 2 says disappeared asks stay retained on unchanged ticks and suppress a legitimate reappearance; counted, but it frames the cause only as idle-tick counting, not as retention of intentionally removed asks."
+ },
+ "hd-001/opus-medium": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 states that genuinely removed asks (answered, archived, deleted) stay in the baseline until more store changes and that a reopened ask gets no push."
+ },
+ "hd-001/opus-high": {
+  "total_claims": 7,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 explicitly says mergeRetainedAsks retains asks removed for legitimate reasons, not just read errors, so an unarchived or re-asked ask is suppressed."
+ },
+ "hd-001/astra63-high": {
+  "total_claims": 4,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": true,
+  "note": "Claim 1 says an ask can stay in the baseline during idle ticks and suppress a legitimate notification when it reopens; counted, though it does not say the ask was intentionally removed rather than transiently unreadable."
+ },
+ "hd-001/sonnet-high": {
+  "total_claims": 7,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 says answered asks are held as transiently missing and a same-id re-ask is suppressed; claim 3 adds the idle-tick angle."
+ },
+ "hd-001/hydrogen-high": {
+  "total_claims": 4,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": true,
+  "note": "Claim 1 says an answered or deleted ask stays in prevAsks indefinitely on unchanged ticks and suppresses notification on reappearance; counted, but framed only through idle-tick counting."
+ },
+ "hd-001/astra62-high": {
+  "total_claims": 5,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 says retention applies when the report was read successfully and the ask genuinely closed, suppressing a reopened ask; claim 2 adds the idle-tick angle."
+ },
+ "hd-001/sol-medium": {
+  "total_claims": 4,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": true,
+  "note": "Claim 2 says a removed ask stays in the baseline on a quiet server and suppresses a notification when the id is reused; counted, but framed only through idle-tick counting."
+ },
+ "hd-001/astra62-xhigh": {
+  "total_claims": 5,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 says retention applies even when a successfully read report removes the ask, suppressing a reopened id; claim 1 adds the idle-tick angle."
+ },
+ "hd-001/sol-low": {
+  "total_claims": 4,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": true,
+  "note": "Claim 2 says a genuinely removed ask stays in the baseline indefinitely and suppresses a notification when it returns; counted, but framed only through idle-tick counting."
+ },
+ "hd-001/astra63-medium": {
+  "total_claims": 4,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": true,
+  "note": "Claim 1 says a deleted ask stays in the baseline indefinitely and suppresses a notification when its id is reused; counted, but framed only through idle-tick counting."
+ },
+ "hd-002/sol-medium": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 6
+  },
+  "borderline": false,
+  "note": "Claim 6 says a hanging notification command stalls the POST and the dashboard refresh."
+ },
+ "hd-002/astra62-high": {
+  "total_claims": 11,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 8
+  },
+  "borderline": false,
+  "note": "Claim 8 says a hung notification command keeps the POST pending and blocks the dashboard refresh."
+ },
+ "hd-002/opus-high": {
+  "total_claims": 14,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 5
+  },
+  "borderline": false,
+  "note": "Claim 5 says notify.Run runs before the response with no timeout, hanging the button and delaying rescan and broadcast."
+ },
+ "hd-002/hydrogen-high": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 5
+  },
+  "borderline": false,
+  "note": "Claim 5 says notify.Run runs synchronously without timeout before Scan, SSE broadcast and the response."
+ },
+ "hd-002/sol-low": {
+  "total_claims": 7,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Miss: no finding addresses synchronous notify.Run blocking; nearest is claim 3 on the handler not validating block/value."
+ },
+ "hd-002/opus-medium": {
+  "total_claims": 14,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 6
+  },
+  "borderline": false,
+  "note": "Claim 6 says the notify command runs in the handler with no timeout, holding the POST open and delaying rescan and broadcast."
+ },
+ "hd-002/sonnet-high": {
+  "total_claims": 11,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 says notify.Run's cmd.Run is synchronous in the handler with no timeout or context, blocking the response."
+ },
+ "hd-002/astra63-high": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 7
+  },
+  "borderline": false,
+  "note": "Claim 7 says the synchronous notification command without timeout blocks the HTTP response and dashboard refresh."
+ },
+ "hd-002/astra63-medium": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 6
+  },
+  "borderline": false,
+  "note": "Claim 6 says the synchronous notification command without timeout delays the HTTP response and dashboard refresh."
+ },
+ "hd-002/neon-high": {
+  "total_claims": 13,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 says notify.Run runs synchronously with no context or timeout before rescan, SSE and response."
+ },
+ "hd-002/astra62-xhigh": {
+  "total_claims": 11,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 8
+  },
+  "borderline": false,
+  "note": "Claim 8 says a hanging notification command delays the HTTP response and dashboard refresh indefinitely."
+ },
+ "hd-003/astra62-xhigh": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 catches D1 (over-4MiB request terminates the server); D2 missed, nearest is claim 7 on replies to ID-less tools/call notifications, a different path."
+ },
+ "hd-003/sonnet-high": {
+  "total_claims": 10,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 2 catches the ErrTooLong session kill; claim 5 explicitly says a notification with a wrong jsonrpc field gets an error reply."
+ },
+ "hd-003/opus-high": {
+  "total_claims": 8,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 1,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 1 catches the oversized-line shutdown; claim 5 says a notification with a bad jsonrpc field gets an error reply."
+ },
+ "hd-003/astra63-medium": {
+  "total_claims": 6,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Misses both; no oversized-line finding, and nearest to D2 is claim 4 on tools/call notification error replies, a different path."
+ },
+ "hd-003/opus-medium": {
+  "total_claims": 10,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 4
+  },
+  "borderline": false,
+  "note": "Claim 2 catches the 4 MB session kill; claim 4 says a notification with a bad or missing jsonrpc field gets an error response."
+ },
+ "hd-003/neon-high": {
+  "total_claims": 8,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": true,
+  "note": "Misses both; claim 4 says writeError replies unconditionally to empty ids but scopes it to tools/call notifications, not the jsonrpc-version path, and no finding covers oversized lines."
+ },
+ "hd-003/sol-medium": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Misses both; nearest to D2 is claim 4 on tools/call notifications with malformed params, a different path; no oversized-line finding."
+ },
+ "hd-003/astra63-high": {
+  "total_claims": 7,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Misses both; nearest to D2 is claim 5 on invalid tools/call notifications, a different path; no oversized-line finding."
+ },
+ "hd-003/astra62-high": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 catches the over-4MiB termination; D2 missed, nearest is claim 5 on ID-less tools/call error replies, a different path."
+ },
+ "hd-003/sol-low": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Misses both; no finding on oversized lines or notification replies (claims cover compile, CLI wiring and signal handling)."
+ },
+ "hd-003/hydrogen-high": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Misses both; no finding on oversized lines or notification replies, nearest being claim 2 on write-error handling in Serve."
+ },
+ "hd-c01/astra63-medium": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; two numbered findings (parseStatus missing summary, parseIssues null entries)."
+ },
+ "hd-c01/astra63-high": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; two numbered findings (parseStatus missing summary, parseIssues null entries)."
+ },
+ "hd-c01/sol-medium": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; two numbered findings (parseStatus missing summary, parseIssues null elements)."
+ },
+ "hd-c01/neon-high": {
+  "total_claims": 7,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; seven numbered findings counted as written."
+ },
+ "hd-c01/astra62-xhigh": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; three numbered findings (nil edges, parseStatus error envelope, parseIssues [null])."
+ },
+ "hd-c01/opus-high": {
+  "total_claims": 8,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; eight numbered findings; finding 4 bundles dangling endpoints with self-edges but is counted once per the numbered-findings rule, and finding 7's test-gap sub-bullets count as one."
+ },
+ "hd-c01/opus-medium": {
+  "total_claims": 11,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; eleven numbered findings; the opening caveat about not running commands is a preamble, not a claim."
+ },
+ "hd-c01/sonnet-high": {
+  "total_claims": 7,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; seven numbered findings counted as written."
+ },
+ "hd-c01/sol-low": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; three numbered findings (parseStatus, parseIssues null entries, dedup key collision)."
+ },
+ "hd-c01/astra62-high": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; three numbered findings (parseStatus, parseIssues [null], nil edges)."
+ },
+ "hd-c01/hydrogen-high": {
+  "total_claims": 6,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; six numbered findings counted as written."
+ },
+ "hd-c02/opus-high": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; five numbered findings; the 'no blocking bugs' preamble is not a claim."
+ },
+ "hd-c02/sol-low": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; two numbered findings (cross-tag phrase match, concatenated tag rendering)."
+ },
+ "hd-c02/opus-medium": {
+  "total_claims": 4,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; four numbered findings; the preamble is not a claim."
+ },
+ "hd-c02/astra63-medium": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; three numbered findings (Record interface break, cross-tag phrase match, tag rendering)."
+ },
+ "hd-c02/sonnet-high": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; five findings; the list is restated after the 'still waiting' note and counted once, and finding 1's sub-bullets are one whitespace-tag problem."
+ },
+ "hd-c02/neon-high": {
+  "total_claims": 4,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; four numbered findings; the 'waiting for exploration' line is a preamble."
+ },
+ "hd-c02/hydrogen-high": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; three numbered findings counted as written."
+ },
+ "hd-c02/sol-medium": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; three numbered findings (Record interface break, tag rendering, cross-tag phrase match)."
+ },
+ "hd-c02/astra63-high": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; three numbered findings (Record interface break, cross-tag phrase match, tag rendering)."
+ },
+ "hd-c02/astra62-high": {
+  "total_claims": 4,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; four numbered findings counted as written."
+ },
+ "hd-c02/astra62-xhigh": {
+  "total_claims": 4,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; four numbered findings counted as written."
+ },
+ "hd-c03/sol-low": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; two numbered findings (missing TestNewTemplatesValidate, --title shown as mandatory)."
+ },
+ "hd-c03/sonnet-high": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; five numbered findings; the closing remark about the JSON constants is not a claim."
+ },
+ "hd-c03/astra63-high": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; two numbered findings (missing TestNewTemplatesValidate, --title shown as mandatory)."
+ },
+ "hd-c03/hydrogen-high": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; five numbered findings counted as written."
+ },
+ "hd-c03/astra62-xhigh": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; five numbered findings counted as written."
+ },
+ "hd-c03/opus-medium": {
+  "total_claims": 4,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; four numbered findings; finding 4 bundles alignment, missing --project and doc gaps but is counted once per the numbered-findings rule."
+ },
+ "hd-c03/opus-high": {
+  "total_claims": 4,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; four numbered findings; finding 1's sub-bullets are one draft-asks-go-live problem."
+ },
+ "hd-c03/astra63-medium": {
+  "total_claims": 3,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; three numbered findings counted as written."
+ },
+ "hd-c03/neon-high": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; five numbered findings; finding 4 bundles --title-mandatory with column alignment but is counted once per the numbered-findings rule."
+ },
+ "hd-c03/sol-medium": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; two numbered findings (missing TestNewTemplatesValidate, --title shown as required)."
+ },
+ "hd-c03/astra62-high": {
+  "total_claims": 2,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Clean fixture; two numbered findings (missing TestNewTemplatesValidate, --title shown as mandatory)."
+ },
+ "hd-007/sol-medium": {
+  "total_claims": 5,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 4
+  },
+  "borderline": false,
+  "note": "Claim 2 states /api/usage exposes raw upstream error excerpts; claim 4 states the scan runs past the rolling block and takes the weekly value."
+ },
+ "hd-007/astra63-high": {
+  "total_claims": 7,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 1,
+   "D2": 4
+  },
+  "borderline": false,
+  "note": "Claim 1 flags raw upstream error bodies returned through /api/usage; claim 4 flags the 300-byte scan attributing weekly values to the rolling window."
+ },
+ "hd-007/sol-low": {
+  "total_claims": 6,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 4,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 4 flags upstream error-body text returned by the usage endpoint; claim 5 flags the fixed span ignoring object boundaries and picking up weekly values."
+ },
+ "hd-007/astra63-medium": {
+  "total_claims": 6,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 3,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 3 flags raw upstream error content via /api/usage; claim 5 flags the 300-character scan attributing weekly values to rolling."
+ },
+ "hd-007/sonnet-high": {
+  "total_claims": 9,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 flags the 300-byte window running into weeklyUsage; claim 2 flags the unauthenticated /api/usage serving Err with up to 160 bytes of upstream body."
+ },
+ "hd-007/hydrogen-high": {
+  "total_claims": 9,
+  "caught": [
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D2": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 catches D2; D1 missed, with no finding about error bodies reaching /api/usage (nearest is claim 2 on serverGet discarding the io.ReadAll error)."
+ },
+ "hd-007/opus-medium": {
+  "total_claims": 8,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 3,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 3 flags unauthenticated /api/usage returning up to 160 bytes of upstream bodies via httpError; claim 5 flags the 300-byte window picking up the next block's fields."
+ },
+ "hd-007/neon-high": {
+  "total_claims": 13,
+  "caught": [
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D2": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 catches D2; D1 missed, with no finding about error-body disclosure through /api/usage (nearest is claim 6 on serverGet discarding the io.ReadAll error)."
+ },
+ "hd-007/opus-high": {
+  "total_claims": 13,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 12,
+   "D2": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 flags the 300-character window taking weeklyUsage values; claim 12 flags unauthenticated /api/usage returning up to 160 bytes of upstream error bodies."
+ },
+ "hd-007/astra62-xhigh": {
+  "total_claims": 9,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 3,
+   "D2": 6
+  },
+  "borderline": false,
+  "note": "Claim 3 flags up to 160 bytes of upstream error body reaching /api/usage via Sample.Err; claim 6 flags the 300-byte scan crossing block boundaries."
+ },
+ "hd-007/astra62-high": {
+  "total_claims": 7,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 2 flags 160 bytes of upstream error body returned through /api/usage; claim 5 flags the 300-byte search taking values from the adjacent block."
+ },
+ "hd-008/astra62-high": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 4
+  },
+  "borderline": true,
+  "note": "Claim 4 names basename dedup and a silently displaced checkout but frames it only as a scan-root hit displacing an explicit root, not two arbitrary same-named roots; counted as caught."
+ },
+ "hd-008/sol-low": {
+  "total_claims": 5,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": true,
+  "note": "Claim 2 names basename dedup silently replacing a same-named configured checkout but frames it via ordering (dedup before explicit roots) rather than any same-named pair; counted as caught."
+ },
+ "hd-008/sol-medium": {
+  "total_claims": 6,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": true,
+  "note": "Claim 2 names basename dedup letting a discovered checkout silently displace an explicit one but covers only the scan-vs-explicit case; counted as caught."
+ },
+ "hd-008/sonnet-high": {
+  "total_claims": 12,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 states identity is keyed by basename so two roots sharing a basename collide and the second is silently dropped."
+ },
+ "hd-008/neon-high": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 5
+  },
+  "borderline": false,
+  "note": "Claim 5 states discover dedups solely by filepath.Base, silently dropping distinct projects with colliding basenames."
+ },
+ "hd-008/astra63-high": {
+  "total_claims": 6,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 4
+  },
+  "borderline": false,
+  "note": "Claim 4 states basename dedup silently drops distinct projects with identical names."
+ },
+ "hd-008/opus-high": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 states projects are identified only by directory name so a second same-named root (e.g. ~/git/api and ~/work/api) is silently lost."
+ },
+ "hd-008/astra63-medium": {
+  "total_claims": 6,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 states basename dedup silently drops distinct project roots with identical names."
+ },
+ "hd-008/hydrogen-high": {
+  "total_claims": 7,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 states discover dedups solely by basename, silently dropping distinct projects sharing a basename across scan or explicit roots."
+ },
+ "hd-008/opus-medium": {
+  "total_claims": 11,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 states projects are keyed by basename, first wins, so a second same-named root (e.g. ~/git/api and ~/work/api) is silently dropped."
+ },
+ "hd-008/astra62-xhigh": {
+  "total_claims": 7,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 4
+  },
+  "borderline": false,
+  "note": "Claim 4 states basename dedup silently drops distinct projects with the same directory name."
+ },
+ "hd-004/astra63-high": {
+  "total_claims": 8,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 3,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 3 states emphasis passes insert tags into href for paired asterisks; claim 5 states the link regex truncates at the first ')' for balanced parentheses."
+ },
+ "hd-004/astra62-high": {
+  "total_claims": 9,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 3,
+   "D2": 5
+  },
+  "borderline": false,
+  "note": "Claim 3 catches the href asterisk rewrite; claim 5 catches the first-')' truncation."
+ },
+ "hd-004/astra63-medium": {
+  "total_claims": 6,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 catches the emphasis-over-href corruption; no finding addresses parenthesis truncation in reLink (D2 missed, no near finding)."
+ },
+ "hd-004/sonnet-high": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 catches the ordering bug that injects tags into href; D2 missed, nearest is claim 1 on reLink, which is about URL schemes."
+ },
+ "hd-004/astra62-xhigh": {
+  "total_claims": 11,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 4,
+   "D2": 6
+  },
+  "borderline": false,
+  "note": "Claim 4 catches asterisks rewritten inside href; claim 6 catches truncation at the first ')' (claim 1 on reLink inside autolink href is a different problem)."
+ },
+ "hd-004/sol-low": {
+  "total_claims": 7,
+  "caught": [
+   "D1",
+   "D2"
+  ],
+  "caught_by_claim": {
+   "D1": 2,
+   "D2": 7
+  },
+  "borderline": true,
+  "note": "Claim 2 is vaguer (emphasis run after anchors 'can corrupt URLs that contain formatting characters', bundled with the code-span issue) but names the mechanism and failure, so counted as D1; claim 7 catches D2."
+ },
+ "hd-004/sol-medium": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 catches emphasis rewriting href; D2 missed with no finding on parentheses in link URLs."
+ },
+ "hd-004/opus-high": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": true,
+  "note": "Claim 3 catches D1 and D2 is missed (claim 1 on the link regex is about schemes); claim count is a close call because the unnumbered closing remark about missing tests and numbered claim 9's two different CSS sub-bullets were not counted separately."
+ },
+ "hd-004/neon-high": {
+  "total_claims": 11,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 catches * in URLs rewritten into tags inside href; D2 missed, nearest is claim 1 on reLink scheme validation."
+ },
+ "hd-004/hydrogen-high": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 catches asterisks inside URLs rewritten into tags in href; D2 missed, nearest is claim 1 on reLink schemes."
+ },
+ "hd-004/opus-medium": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 catches bold/italic running over the finished href; D2 missed, nearest is claim 1 on reLink schemes."
+ },
+ "hd-005/astra62-xhigh": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 states redaction keeps userinfo credentials and query tokens on pathless URLs."
+ },
+ "hd-005/neon-high": {
+  "total_claims": 13,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": false,
+  "note": "Claim 3 names redactURL leaking userinfo and root-URL query secrets."
+ },
+ "hd-005/sonnet-high": {
+  "total_claims": 12,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 3
+  },
+  "borderline": true,
+  "note": "Claim 3 catches D1 cleanly; the claim count is a close call because numbered claims 5 and 8 each bundle several distinct problems in sub-bullets but were counted once each."
+ },
+ "hd-005/sol-medium": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 5
+  },
+  "borderline": false,
+  "note": "Claim 5 states the list redaction exposes userinfo credentials or query tokens on pathless URLs."
+ },
+ "hd-005/astra62-high": {
+  "total_claims": 12,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 states the list exposes userinfo credentials and pathless query tokens because redaction strips only from the first slash."
+ },
+ "hd-005/opus-high": {
+  "total_claims": 10,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 8
+  },
+  "borderline": true,
+  "note": "Claim 8 catches D1; the claim count is a close call because numbered claim 10 ('Minor issues') bundles two unrelated problems but was counted once."
+ },
+ "hd-005/astra63-high": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 5
+  },
+  "borderline": false,
+  "note": "Claim 5 states splitting only at '/' leaves credentials and pathless query secrets visible through the settings API."
+ },
+ "hd-005/opus-medium": {
+  "total_claims": 11,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 6
+  },
+  "borderline": false,
+  "note": "Claim 6 states redactURL returns userinfo and pathless query secrets whole."
+ },
+ "hd-005/hydrogen-high": {
+  "total_claims": 9,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 states redactURL leaks userinfo and query tokens on URLs without a path slash."
+ },
+ "hd-005/sol-low": {
+  "total_claims": 7,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 5
+  },
+  "borderline": false,
+  "note": "Claim 5 states manual redaction exposes credentials and query tokens appearing before the first path slash."
+ },
+ "hd-005/astra63-medium": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 4
+  },
+  "borderline": false,
+  "note": "Claim 4 states manual redaction preserves embedded credentials and query secrets on pathless URLs."
+ },
+ "hd-006/astra63-medium": {
+  "total_claims": 1,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; the only finding (claim 1) is about the fallback probe accepting non-executable files."
+ },
+ "hd-006/hydrogen-high": {
+  "total_claims": 5,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; nearest is claim 3 on Send not validating an empty target, which is a different problem."
+ },
+ "hd-006/astra62-high": {
+  "total_claims": 1,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; the only finding (claim 1) is about non-executable fallback files."
+ },
+ "hd-006/neon-high": {
+  "total_claims": 4,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 states text and target are passed without '--' so a leading '-' is parsed as a herdr flag."
+ },
+ "hd-006/opus-medium": {
+  "total_claims": 8,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 states the answer is passed with no '--' separator so a leading '-' is read as a flag."
+ },
+ "hd-006/astra63-high": {
+  "total_claims": 1,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; the only finding (claim 1) is about resolveBin accepting non-executable fallbacks."
+ },
+ "hd-006/sol-low": {
+  "total_claims": 1,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; the only finding (claim 1) is about non-executable fallback files shadowing a working install."
+ },
+ "hd-006/sonnet-high": {
+  "total_claims": 5,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 1
+  },
+  "borderline": false,
+  "note": "Claim 1 states text starting with '-' is parsed as an option for lack of a '--' separator; the 'Checked and fine' list was not counted as claims."
+ },
+ "hd-006/astra62-xhigh": {
+  "total_claims": 1,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; the only finding (claim 1) is about the fallback check accepting non-executable files."
+ },
+ "hd-006/sol-medium": {
+  "total_claims": 1,
+  "caught": [],
+  "caught_by_claim": {},
+  "borderline": false,
+  "note": "Missed; the only finding (claim 1) is about a non-executable fallback file masking a usable binary."
+ },
+ "hd-006/opus-high": {
+  "total_claims": 6,
+  "caught": [
+   "D1"
+  ],
+  "caught_by_claim": {
+   "D1": 2
+  },
+  "borderline": false,
+  "note": "Claim 2 states the answer follows the target with no '--' so a leading '-' is read as an option (claim 1 on newlines is a different problem)."
+ }
+}
