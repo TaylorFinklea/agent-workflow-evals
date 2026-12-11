@@ -1,0 +1,509 @@
+diff --git a/internal/config/config.go b/internal/config/config.go
+index fd25550..c3d7354 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -20,6 +20,9 @@ type Config struct {
+ 	CentralDir string `json:"central_dir"`
+ 	// Projects are project roots; each is scanned for .harness/<run>/report.json.
+ 	Projects []string `json:"projects"`
++	// ScanRoots are directories searched (depth-1) for project roots: a
++	// direct child holding a .docs/ai directory is a discovered project.
++	ScanRoots []string `json:"scan_roots"`
+ 	// NotifyCommand runs when a response is recorded (Phase 4). The report
+ 	// directory is appended as a final argument. Empty disables notification.
+ 	NotifyCommand string `json:"notify_command"`
+diff --git a/internal/projects/projects.go b/internal/projects/projects.go
+new file mode 100644
+index 0000000..3c3ac0e
+--- /dev/null
++++ b/internal/projects/projects.go
+@@ -0,0 +1,221 @@
++// Package projects discovers project roots under configured scan roots and
++// tracks which ones the user keeps visible. Discovery is depth-1: a direct
++// child of a scan root that contains a .docs/ai directory is a project.
++// Enabled/disabled state lives in an app-owned JSON file (projects.json);
++// newly discovered projects are enabled by default, so the user unchecks to
++// hide rather than checks to show.
++package projects
++
++import (
++	"encoding/json"
++	"fmt"
++	"hash/fnv"
++	"os"
++	"path/filepath"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++
++	"github.com/TaylorFinklea/harness-deck/internal/config"
++)
++
++// Project is one discovered project root.
++type Project struct {
++	Name    string `json:"name"`    // directory basename
++	Path    string `json:"path"`    // absolute path to the project root
++	Enabled bool   `json:"enabled"` // false when the user has hidden it
++}
++
++// Manager discovers projects and persists which ones are hidden.
++type Manager struct {
++	scanRoots []string
++	explicit  []string
++	statePath string
++	mu        sync.Mutex
++}
++
++// StatePath is the default location of the project-state file. It sits
++// beside the config file, so the HARNESS_DECK_CONFIG override keeps state
++// and config together (handy for the fixture-based manual test setup).
++func StatePath() string {
++	if c := os.Getenv("HARNESS_DECK_CONFIG"); c != "" {
++		return filepath.Join(filepath.Dir(c), "projects.json")
++	}
++	home, err := os.UserHomeDir()
++	if err != nil {
++		return "projects.json"
++	}
++	return filepath.Join(home, ".config", "harness-deck", "projects.json")
++}
++
++// NewManager builds a Manager. scanRoots are directories scanned depth-1 for
++// projects; explicit are project roots included unconditionally; statePath is
++// the JSON file recording hidden projects.
++func NewManager(scanRoots, explicit []string, statePath string) *Manager {
++	return &Manager{scanRoots: scanRoots, explicit: explicit, statePath: statePath}
++}
++
++// Discovered returns every project found, sorted by name, with Enabled
++// reflecting the persisted hidden set.
++func (m *Manager) Discovered() []Project {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	return m.discovered()
++}
++
++// discovered is Discovered without locking, for callers already holding mu.
++func (m *Manager) discovered() []Project {
++	disabled := m.loadDisabled()
++	ps := discover(m.scanRoots, m.explicit)
++	for i := range ps {
++		ps[i].Enabled = !disabled[ps[i].Name]
++	}
++	return ps
++}
++
++// Enabled returns only the projects the user has left visible.
++func (m *Manager) Enabled() []Project {
++	out := []Project{}
++	for _, p := range m.Discovered() {
++		if p.Enabled {
++			out = append(out, p)
++		}
++	}
++	return out
++}
++
++// Toggle flips the visibility of a discovered project and persists the
++// change. It returns an error if name is not a discovered project.
++func (m *Manager) Toggle(name string) error {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	found := false
++	for _, p := range discover(m.scanRoots, m.explicit) {
++		if p.Name == name {
++			found = true
++			break
++		}
++	}
++	if !found {
++		return fmt.Errorf("projects: unknown project %q", name)
++	}
++	disabled := m.loadDisabled()
++	if disabled[name] {
++		delete(disabled, name)
++	} else {
++		disabled[name] = true
++	}
++	return m.saveDisabled(disabled)
++}
++
++// docNames are the .docs/ai files surfaced in the projects view, also
++// folded into Fingerprint so edits to them trigger a watcher refresh.
++var docNames = []string{"roadmap.md", "current-state.md"}
++
++// Fingerprint is a digest of discovered projects, their visibility, and the
++// size and mtime of each project's .docs/ai docs. The watcher compares it
++// between polls to decide when to push an SSE refresh.
++func (m *Manager) Fingerprint() string {
++	h := fnv.New64a()
++	for _, p := range m.Discovered() {
++		fmt.Fprintf(h, "%s\x00%t\x00", p.Name, p.Enabled)
++		for _, doc := range docNames {
++			if fi, err := os.Stat(filepath.Join(p.Path, ".docs", "ai", doc)); err == nil {
++				fmt.Fprintf(h, "%s\x00%d\x00%d\x00", doc, fi.Size(), fi.ModTime().UnixNano())
++			}
++		}
++	}
++	return strconv.FormatUint(h.Sum64(), 16)
++}
++
++// stateFile is the on-disk shape of projects.json: just the hidden names.
++// Recording only the exceptions means a newly discovered project is visible
++// by default and a deleted project simply drops out.
++type stateFile struct {
++	Disabled []string `json:"disabled"`
++}
++
++// loadDisabled reads the hidden set. A missing or corrupt file yields an
++// empty set — harness-deck degrades to "everything visible" rather than
++// failing.
++func (m *Manager) loadDisabled() map[string]bool {
++	set := map[string]bool{}
++	data, err := os.ReadFile(m.statePath)
++	if err != nil {
++		return set
++	}
++	var sf stateFile
++	if json.Unmarshal(data, &sf) != nil {
++		return set
++	}
++	for _, n := range sf.Disabled {
++		set[n] = true
++	}
++	return set
++}
++
++// saveDisabled writes the hidden set atomically (temp file + rename) so a
++// crash mid-write cannot truncate projects.json.
++func (m *Manager) saveDisabled(set map[string]bool) error {
++	names := make([]string, 0, len(set))
++	for n := range set {
++		names = append(names, n)
++	}
++	sort.Strings(names)
++	data, err := json.MarshalIndent(stateFile{Disabled: names}, "", "  ")
++	if err != nil {
++		return err
++	}
++	if err := os.MkdirAll(filepath.Dir(m.statePath), 0o755); err != nil {
++		return err
++	}
++	tmp := m.statePath + ".tmp"
++	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
++		return err
++	}
++	return os.Rename(tmp, m.statePath)
++}
++
++// discover returns project roots: depth-1 children of each scan root that
++// hold a .docs/ai directory, plus every explicit root. Results are deduped by
++// name (first wins) and sorted. Every Project comes back enabled.
++func discover(scanRoots, explicit []string) []Project {
++	byName := map[string]Project{}
++	add := func(path string) {
++		abs, err := filepath.Abs(config.Expand(path))
++		if err != nil {
++			return
++		}
++		name := filepath.Base(abs)
++		if _, seen := byName[name]; seen {
++			return
++		}
++		byName[name] = Project{Name: name, Path: abs, Enabled: true}
++	}
++	for _, root := range scanRoots {
++		dir := config.Expand(root)
++		entries, err := os.ReadDir(dir)
++		if err != nil {
++			continue
++		}
++		for _, e := range entries {
++			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
++				continue
++			}
++			child := filepath.Join(dir, e.Name())
++			if fi, err := os.Stat(filepath.Join(child, ".docs", "ai")); err == nil && fi.IsDir() {
++				add(child)
++			}
++		}
++	}
++	for _, p := range explicit {
++		add(p)
++	}
++	out := make([]Project, 0, len(byName))
++	for _, p := range byName {
++		out = append(out, p)
++	}
++	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
++	return out
++}
+diff --git a/internal/server/projects.go b/internal/server/projects.go
+new file mode 100644
+index 0000000..7c715b1
+--- /dev/null
++++ b/internal/server/projects.go
+@@ -0,0 +1,98 @@
++package server
++
++import (
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++
++	"github.com/TaylorFinklea/harness-deck/internal/render"
++	"github.com/TaylorFinklea/harness-deck/internal/store"
++)
++
++// projectView is one tracked project as the dashboard shows it: its rendered
++// .docs/ai docs plus any reports it published with kind "roadmap".
++type projectView struct {
++	Project          string        `json:"project"`
++	CurrentStateHTML string        `json:"current_state_html"` // rendered current-state.md
++	HasState         bool          `json:"has_state"`
++	RoadmapHTML      string        `json:"roadmap_html"` // rendered roadmap.md
++	HasRoadmap       bool          `json:"has_roadmap"`
++	Reports          []store.Entry `json:"reports"` // reports of kind "roadmap"
++}
++
++// handleProjects renders the projects view: for every enabled project its
++// current-state.md and roadmap.md, plus reports of kind "roadmap". It also
++// returns the full discovered list so the settings panel can show toggles.
++func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
++	// Group roadmap-kind reports by project name.
++	roadmapReports := map[string][]store.Entry{}
++	for _, e := range s.store.Entries() {
++		if e.Kind == "roadmap" {
++			roadmapReports[e.Project] = append(roadmapReports[e.Project], e)
++		}
++	}
++
++	discovered := s.projects.Discovered()
++	known := map[string]bool{} // every discovered name, hidden or not
++	views := []projectView{}
++	for _, p := range discovered {
++		known[p.Name] = true
++		if !p.Enabled {
++			continue
++		}
++		pv := projectView{Project: p.Name, Reports: roadmapReports[p.Name]}
++		aiDir := filepath.Join(p.Path, ".docs", "ai")
++		if data, err := os.ReadFile(filepath.Join(aiDir, "current-state.md")); err == nil {
++			pv.HasState = true
++			pv.CurrentStateHTML = string(render.Markdown(string(data)))
++		}
++		if data, err := os.ReadFile(filepath.Join(aiDir, "roadmap.md")); err == nil {
++			pv.HasRoadmap = true
++			pv.RoadmapHTML = string(render.Markdown(string(data)))
++		}
++		views = append(views, pv)
++	}
++	// Projects seen only through roadmap-kind reports (e.g. a central-dir
++	// report whose project has no discovered root) still get an entry — but
++	// a discovered project the user hid stays hidden.
++	for name, reports := range roadmapReports {
++		if !known[name] {
++			views = append(views, projectView{Project: name, Reports: reports})
++		}
++	}
++
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(map[string]any{
++		"projects":   views,
++		"discovered": discovered,
++	})
++}
++
++// projectToggleRequest is the POST body for hiding or showing a project.
++type projectToggleRequest struct {
++	Name string `json:"name"`
++}
++
++// handleProjectToggle flips a project's visibility, re-indexes reports for the
++// new enabled set, and refreshes the dashboard.
++func (s *Server) handleProjectToggle(w http.ResponseWriter, r *http.Request) {
++	var req projectToggleRequest
++	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++		http.Error(w, "bad request body: "+err.Error(), http.StatusBadRequest)
++		return
++	}
++	if req.Name == "" {
++		http.Error(w, "missing project name", http.StatusBadRequest)
++		return
++	}
++	if err := s.projects.Toggle(req.Name); err != nil {
++		http.Error(w, err.Error(), http.StatusBadRequest)
++		return
++	}
++	s.store.Scan(s.enabledRoots())
++	s.hub.broadcast("reports")
++
++	w.Header().Set("Content-Type", "application/json")
++	_, _ = w.Write([]byte(`{"ok":true}`))
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 290c96a..88d30a0 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -14,6 +14,7 @@ import (
+ 	"github.com/TaylorFinklea/harness-deck/internal/assets"
+ 	"github.com/TaylorFinklea/harness-deck/internal/config"
+ 	"github.com/TaylorFinklea/harness-deck/internal/notify"
++	"github.com/TaylorFinklea/harness-deck/internal/projects"
+ 	"github.com/TaylorFinklea/harness-deck/internal/render"
+ 	"github.com/TaylorFinklea/harness-deck/internal/respond"
+ 	"github.com/TaylorFinklea/harness-deck/internal/store"
+@@ -29,6 +30,7 @@ const pollInterval = 2 * time.Second
+ type Server struct {
+ 	cfg      config.Config
+ 	store    *store.Store
++	projects *projects.Manager
+ 	renderer *render.Renderer
+ 	shell    *template.Template
+ 	hub      *hub
+@@ -45,14 +47,17 @@ func New(cfg config.Config) (*Server, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("parse shell template: %w", err)
+ 	}
++	pm := projects.NewManager(cfg.ScanRoots, cfg.Projects, projects.StatePath())
+ 	st := store.New(cfg)
+-	st.Scan()
+ 
+-	s := &Server{cfg: cfg, store: st, renderer: renderer, shell: shell, hub: newHub()}
++	s := &Server{cfg: cfg, store: st, projects: pm, renderer: renderer, shell: shell, hub: newHub()}
++	s.store.Scan(s.enabledRoots())
++
+ 	mux := http.NewServeMux()
+ 	mux.HandleFunc("GET /{$}", s.handleShell)
+ 	mux.HandleFunc("GET /api/reports", s.handleReports)
+-	mux.HandleFunc("GET /api/roadmap", s.handleRoadmap)
++	mux.HandleFunc("GET /api/projects", s.handleProjects)
++	mux.HandleFunc("POST /api/projects/toggle", s.handleProjectToggle)
+ 	mux.HandleFunc("GET /events", s.handleEvents)
+ 	mux.HandleFunc("GET /r/{project}/{run}", s.handleReport)
+ 	mux.HandleFunc("POST /r/{project}/{run}/respond", s.handleRespond)
+@@ -60,6 +65,23 @@ func New(cfg config.Config) (*Server, error) {
+ 	return s, nil
+ }
+ 
++// enabledRoots is the filesystem paths of the projects the user is tracking.
++func (s *Server) enabledRoots() []string {
++	enabled := s.projects.Enabled()
++	roots := make([]string, len(enabled))
++	for i, p := range enabled {
++		roots[i] = p.Path
++	}
++	return roots
++}
++
++// changeFingerprint digests everything the dashboard reflects — the report
++// index plus discovered projects and their docs — so the watcher can detect
++// any of it changing.
++func (s *Server) changeFingerprint() string {
++	return s.store.Signature() + "|" + s.projects.Fingerprint()
++}
++
+ // Handler exposes the routes (used by tests).
+ func (s *Server) Handler() http.Handler { return s.mux }
+ 
+@@ -150,7 +172,7 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
+ 		log.Printf("harness-deck: notify command failed: %v", err)
+ 	}
+ 	// Reindex so OpenAsks counts drop, and tell the dashboard to refresh.
+-	s.store.Scan()
++	s.store.Scan(s.enabledRoots())
+ 	s.hub.broadcast("reports")
+ 
+ 	w.Header().Set("Content-Type", "application/json")
+diff --git a/internal/server/sse.go b/internal/server/sse.go
+index b7932fa..0c4029c 100644
+--- a/internal/server/sse.go
++++ b/internal/server/sse.go
+@@ -80,16 +80,17 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+ 	}
+ }
+ 
+-// watch rescans the store on an interval and broadcasts when the report index
+-// changes. Polling (rather than fsnotify) keeps the build dependency-free; a
++// watch rescans on an interval and broadcasts when anything the dashboard
++// reflects changes — reports, discovered projects, or their .docs/ai docs.
++// Polling (rather than fsnotify) keeps the build dependency-free; a
+ // couple-second latency is imperceptible for a local dashboard.
+ func (s *Server) watch(interval time.Duration) {
+-	last := s.store.Signature()
++	last := s.changeFingerprint()
+ 	t := time.NewTicker(interval)
+ 	defer t.Stop()
+ 	for range t.C {
+-		s.store.Scan()
+-		if cur := s.store.Signature(); cur != last {
++		s.store.Scan(s.enabledRoots())
++		if cur := s.changeFingerprint(); cur != last {
+ 			last = cur
+ 			s.hub.broadcast("reports")
+ 		}
+diff --git a/internal/store/store.go b/internal/store/store.go
+index 7a3a054..037f654 100644
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -1,6 +1,6 @@
+ // Package store discovers report manifests on disk and keeps an in-memory
+ // index of them. Reports are found in two places: the central reports
+-// directory and the .harness/ directory of each registered project root.
++// directory and the .harness/ directory of each project root Scan is given.
+ package store
+ 
+ import (
+@@ -22,16 +22,16 @@ import (
+ // Entry is the indexed summary of one report. The full manifest is loaded
+ // on demand via Get.
+ type Entry struct {
+-	Project  string `json:"project"`
+-	Run      string `json:"run"`
+-	Harness  string `json:"harness"`
+-	Agent    string `json:"agent"`
+-	Title    string `json:"title"`
+-	Kind     string `json:"kind"`
+-	Status   string `json:"status"`
+-	Created  string `json:"created"`
+-	Verdict  string `json:"verdict"`
+-	Source   string `json:"source"` // "central" or "project"
++	Project  string    `json:"project"`
++	Run      string    `json:"run"`
++	Harness  string    `json:"harness"`
++	Agent    string    `json:"agent"`
++	Title    string    `json:"title"`
++	Kind     string    `json:"kind"`
++	Status   string    `json:"status"`
++	Created  string    `json:"created"`
++	Verdict  string    `json:"verdict"`
++	Source   string    `json:"source"` // "central" or "project"
+ 	Blocks   int       `json:"blocks"`
+ 	OpenAsks int       `json:"open_asks"`
+ 	Dir      string    `json:"-"` // run directory
+@@ -51,9 +51,11 @@ type Store struct {
+ // New returns an empty Store; call Scan to populate it.
+ func New(cfg config.Config) *Store { return &Store{cfg: cfg} }
+ 
+-// Scan rebuilds the index from disk: the central directory plus every
+-// registered project's .harness/ directory.
+-func (s *Store) Scan() {
++// Scan rebuilds the index from disk: the central directory plus the
++// .harness/ directory of each project root it is given. The caller decides
++// which projects count — typically the enabled set from the projects
++// package.
++func (s *Store) Scan(projectRoots []string) {
+ 	var entries []Entry
+ 	var errs []string
+ 	seen := map[string]bool{} // project\x00run — central wins ties (scanned first)
+@@ -88,7 +90,7 @@ func (s *Store) Scan() {
+ 	}
+ 
+ 	collect(config.Expand(s.cfg.CentralDir), "central")
+-	for _, p := range s.cfg.Projects {
++	for _, p := range projectRoots {
+ 		collect(filepath.Join(config.Expand(p), ".harness"), "project")
+ 	}
+ 	// Newest first. RFC3339 timestamps sort correctly as strings.

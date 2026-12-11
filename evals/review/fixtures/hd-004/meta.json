@@ -1,0 +1,15 @@
+{
+  "id": "hd-004",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "e9cf5d0dd91c31b666d349b658671ae2cd0cde19",
+  "fixing_commit": "7b654eaf3449582398e1ff94ef67748c74981bc3",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "In inlineMarkdown (internal/render/markdown.go), link and autolink HTML is substituted into the string before the bold/italic regex passes run over the whole string, so an asterisk pair inside a link URL (e.g. [x](https://h/*a*)) is rewritten to <i>/<b> tags inside the href attribute, corrupting the link, despite the comment claiming the ordering prevents this.",
+    "reLink's URL group [^)\\s]+ stops at the first ')', so a link target containing balanced parentheses (e.g. https://en.wikipedia.org/wiki/Foo_(bar)) is truncated and the trailing ')' is left as literal text."
+  ],
+  "chosen_because": "Parsing/rendering bugs in a hand-rolled Markdown renderer; the first contradicts its own comment. The paren defect was fixed later by 1e4aacc (fixing_commit names only the first fix, 7b654ea).",
+  "diff_scope": "full"
+}

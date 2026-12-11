@@ -1,0 +1,14 @@
+{
+  "id": "hd-005",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "78e5da54e8ba2137480ffced0e14f2f6059facf6",
+  "fixing_commit": "1e4aacc0d587d85bacdbf7cc6402e3e57073ef0b",
+  "clean": false,
+  "security_sensitive": true,
+  "defects": [
+    "redactURL in internal/server/notifications.go, meant to show only scheme://host for the destinations list, keeps everything between '://' and the first '/', so credentials in userinfo (https://user:token@host/...) are returned to the settings UI, and a URL with a query but no path (https://host?token=...) is returned with its secret query intact."
+  ],
+  "chosen_because": "Security: a secret-redaction helper with a hand-rolled split that leaks webhook credentials; Validate accepts any http(s) URL, so these shapes reach it.",
+  "diff_scope": "source files only: internal/server/notifications.go, internal/notify/destinations.go, internal/config/config.go, internal/server/push.go, internal/server/server.go"
+}

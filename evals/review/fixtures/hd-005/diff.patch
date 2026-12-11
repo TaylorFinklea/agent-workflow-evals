@@ -1,0 +1,656 @@
+diff --git a/internal/config/config.go b/internal/config/config.go
+index 00a131e..af508fb 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -7,10 +7,13 @@ package config
+ import (
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
+ 	"io/fs"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
++
++	"github.com/TaylorFinklea/harness-deck/internal/notify"
+ )
+ 
+ // Config is the harness-deck runtime configuration.
+@@ -36,6 +39,19 @@ type Config struct {
+ 	// listens with HTTPS, which is required for iOS web push notifications.
+ 	// Generate certs once with `tailscale cert <hostname>`.
+ 	TLS TLSConfig `json:"tls"`
++	// PublicURL is the externally-reachable base URL of the dashboard,
++	// e.g. "https://scadrial.tailceb58.ts.net:7420". Used by notification
++	// fan-out (Slack/Discord/webhook) to build clickable links to reports.
++	// Empty falls back to best-effort construction from Bind + Port + TLS;
++	// that fallback works for localhost but produces "0.0.0.0:7420" for
++	// 0.0.0.0 binds — links won't resolve externally, set this explicitly.
++	PublicURL string `json:"public_url,omitempty"`
++	// Notifications are fan-out destinations (Slack / Discord / generic
++	// webhook) fired alongside Web Push whenever a new ask appears.
++	// Validation happens at Load time; a malformed entry is fatal so
++	// misconfig surfaces immediately rather than silently dropping
++	// notifications later.
++	Notifications []notify.Destination `json:"notifications,omitempty"`
+ }
+ 
+ // TLSConfig points at the cert + key files used when HTTPS is enabled.
+@@ -91,6 +107,11 @@ func Load() (Config, error) {
+ 	if c.Bind == "" {
+ 		c.Bind = Default().Bind
+ 	}
++	for i, d := range c.Notifications {
++		if err := d.Validate(); err != nil {
++			return c, fmt.Errorf("notifications[%d] (%q): %w", i, d.Name, err)
++		}
++	}
+ 	return c, nil
+ }
+ 
+diff --git a/internal/notify/destinations.go b/internal/notify/destinations.go
+new file mode 100644
+index 0000000..f27868e
+--- /dev/null
++++ b/internal/notify/destinations.go
+@@ -0,0 +1,197 @@
++package notify
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/url"
++	"strings"
++	"time"
++)
++
++// Notification is one in-flight notification fan-out payload. Fields
++// mirror push.Payload by design — the same upstream event (a new
++// unanswered ask) fans out to Web Push AND any configured destinations,
++// and using the same shape lets the watcher build one source-of-truth.
++//
++// notify is deliberately decoupled from internal/push (separate concern,
++// no import dependency) so the package can be reused for fan-out paths
++// that have nothing to do with Web Push later.
++type Notification struct {
++	Title   string
++	Body    string
++	URL     string // absolute, externally-reachable link to the report
++	Tag     string // dedup key (project:run:block-id)
++	Project string
++	Run     string
++}
++
++// Destination is one configured notification destination. Loaded from
++// config.json and round-trippable via the settings-view CRUD endpoints.
++// Name is the user-facing label (also used in log lines + the dedup key
++// for the test endpoint). Projects is an optional allowlist — when empty
++// the destination fires for every project.
++type Destination struct {
++	Name     string   `json:"name"`
++	Type     string   `json:"type"`               // "slack" | "discord" | "webhook"
++	URL      string   `json:"url"`                // POST target
++	Projects []string `json:"projects,omitempty"` // optional allowlist
++}
++
++// validTypes is the closed set of destination types v1 supports. New
++// types (email, ntfy, pushover, …) add a case in send + an entry here.
++var validTypes = map[string]bool{
++	"slack":   true,
++	"discord": true,
++	"webhook": true,
++}
++
++// Validate checks one destination at config load (and on POST). Returns
++// the first problem found so the user can fix one thing at a time.
++func (d Destination) Validate() error {
++	if strings.TrimSpace(d.Name) == "" {
++		return fmt.Errorf("name is required")
++	}
++	if !validTypes[d.Type] {
++		return fmt.Errorf("type %q must be one of slack, discord, webhook", d.Type)
++	}
++	if strings.TrimSpace(d.URL) == "" {
++		return fmt.Errorf("url is required")
++	}
++	u, err := url.Parse(d.URL)
++	if err != nil {
++		return fmt.Errorf("url: %w", err)
++	}
++	if u.Scheme != "http" && u.Scheme != "https" {
++		return fmt.Errorf("url scheme must be http or https, got %q", u.Scheme)
++	}
++	return nil
++}
++
++// Matches reports whether this destination fires for the given project.
++// An empty allowlist fires for every project — that's the "no filter"
++// default. A non-empty allowlist must contain the project name exactly.
++func (d Destination) Matches(project string) bool {
++	if len(d.Projects) == 0 {
++		return true
++	}
++	for _, p := range d.Projects {
++		if p == project {
++			return true
++		}
++	}
++	return false
++}
++
++// httpClient is shared across fan-out sends so we benefit from connection
++// reuse to popular endpoints (one Slack workspace, one Discord webhook).
++// The timeout caps any one send so a hung server can't pile up
++// goroutines forever.
++var httpClient = &http.Client{Timeout: 10 * time.Second}
++
++// Fanout fires one POST per matching destination, concurrently. Failures
++// are logged via logf — no retry, no queue. The watcher's next tick
++// re-evaluates open asks; an ask that's still open keeps firing until
++// answered, so a transient outage self-heals.
++//
++// logf is plumbed in (rather than calling log.Printf directly) so tests
++// can capture lines and the caller can route them to whatever logger.
++func Fanout(ctx context.Context, n Notification, dests []Destination, logf func(format string, args ...any)) {
++	for _, d := range dests {
++		if !d.Matches(n.Project) {
++			continue
++		}
++		d := d // capture per iteration
++		go func() {
++			if err := d.Send(ctx, n); err != nil {
++				if logf != nil {
++					logf("notify[%s] %s: %v", d.Type, d.Name, err)
++				}
++			}
++		}()
++	}
++}
++
++// Send dispatches one notification to one destination. Returns the first
++// error encountered (network, non-2xx response, etc.).
++func (d Destination) Send(ctx context.Context, n Notification) error {
++	switch d.Type {
++	case "slack":
++		return postJSON(ctx, d.URL, map[string]any{"text": formatText(n)})
++	case "discord":
++		// Discord caps content at 2000 chars. The format helper builds
++		// short payloads (title + body line + URL); we still clamp
++		// defensively in case a future title or step blows up.
++		text := formatText(n)
++		if len(text) > 2000 {
++			text = text[:1997] + "..."
++		}
++		return postJSON(ctx, d.URL, map[string]any{"content": text})
++	case "webhook":
++		// Generic webhooks pass the structured Notification through so
++		// downstream automation (n8n, Zapier, custom) can pull whichever
++		// fields it needs without parsing prose.
++		return postJSON(ctx, d.URL, map[string]any{
++			"title":   n.Title,
++			"body":    n.Body,
++			"url":     n.URL,
++			"project": n.Project,
++			"run":     n.Run,
++			"tag":     n.Tag,
++		})
++	default:
++		return fmt.Errorf("unknown destination type %q", d.Type)
++	}
++}
++
++// formatText is the shared text shape for chat-style destinations
++// (Slack, Discord). Both render *bold*, line breaks, and bare URLs as
++// clickable links — Discord with markdown-ish parsing, Slack with mrkdwn.
++// We aim for a single line that reads as a sentence with the report
++// link at the end.
++func formatText(n Notification) string {
++	var b strings.Builder
++	if n.Title != "" {
++		b.WriteString("*" + n.Title + "*")
++	}
++	if n.Body != "" {
++		if b.Len() > 0 {
++			b.WriteString("\n")
++		}
++		b.WriteString(n.Body)
++	}
++	if n.URL != "" {
++		if b.Len() > 0 {
++			b.WriteString("\n")
++		}
++		b.WriteString("→ " + n.URL)
++	}
++	return strings.TrimSpace(b.String())
++}
++
++// postJSON marshals body, POSTs it to url, and treats any non-2xx
++// response as an error. Used by every sender — the only thing that
++// differs across destination types is the body shape.
++func postJSON(ctx context.Context, target string, body any) error {
++	data, err := json.Marshal(body)
++	if err != nil {
++		return fmt.Errorf("marshal: %w", err)
++	}
++	req, err := http.NewRequestWithContext(ctx, "POST", target, bytes.NewReader(data))
++	if err != nil {
++		return fmt.Errorf("build request: %w", err)
++	}
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("User-Agent", "harness-deck/notify")
++	resp, err := httpClient.Do(req)
++	if err != nil {
++		return err
++	}
++	defer resp.Body.Close()
++	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++		return fmt.Errorf("http %d", resp.StatusCode)
++	}
++	return nil
++}
+diff --git a/internal/server/notifications.go b/internal/server/notifications.go
+new file mode 100644
+index 0000000..275571d
+--- /dev/null
++++ b/internal/server/notifications.go
+@@ -0,0 +1,263 @@
++package server
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++	"time"
++
++	"github.com/TaylorFinklea/harness-deck/internal/config"
++	"github.com/TaylorFinklea/harness-deck/internal/notify"
++)
++
++// notificationsResponse is the GET /api/notifications payload. We expose
++// destinations with the URL host-only (not the full URL with token/path
++// secrets) — the settings UI shows the host as identification, never
++// echoes the secret back. The user can edit the URL via the add flow
++// but the existing value never round-trips through the wire.
++type notificationsResponse struct {
++	PublicURL    string                  `json:"public_url"`
++	Destinations []destinationListEntry  `json:"destinations"`
++}
++
++// destinationListEntry redacts the URL down to "<scheme>://<host>" so
++// secrets in the path (Slack/Discord webhook tokens) don't leak via the
++// settings GET. The full URL stays in config.json on disk.
++type destinationListEntry struct {
++	Name     string   `json:"name"`
++	Type     string   `json:"type"`
++	URLHost  string   `json:"url_host"`
++	Projects []string `json:"projects,omitempty"`
++}
++
++// handleNotificationsList returns the configured destinations. The full
++// webhook URLs are intentionally not in the response — see
++// destinationListEntry.
++func (s *Server) handleNotificationsList(w http.ResponseWriter, _ *http.Request) {
++	s.notifMu.RLock()
++	dests := append([]notify.Destination(nil), s.cfg.Notifications...)
++	publicURL := s.cfg.PublicURL
++	s.notifMu.RUnlock()
++
++	list := make([]destinationListEntry, 0, len(dests))
++	for _, d := range dests {
++		list = append(list, destinationListEntry{
++			Name:     d.Name,
++			Type:     d.Type,
++			URLHost:  redactURL(d.URL),
++			Projects: d.Projects,
++		})
++	}
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(notificationsResponse{
++		PublicURL: publicURL, Destinations: list,
++	})
++}
++
++// handleNotificationsAdd accepts a full Destination JSON, validates it,
++// dedupes by name (replace-on-name), and rewrites config.json atomically.
++// The watcher picks up changes on its next tick — no server restart.
++func (s *Server) handleNotificationsAdd(w http.ResponseWriter, r *http.Request) {
++	var d notify.Destination
++	if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
++		http.Error(w, "bad request body: "+err.Error(), http.StatusBadRequest)
++		return
++	}
++	if err := d.Validate(); err != nil {
++		http.Error(w, err.Error(), http.StatusBadRequest)
++		return
++	}
++
++	s.notifMu.Lock()
++	defer s.notifMu.Unlock()
++	// Replace-on-name so a "test, fix, save" loop doesn't pile up
++	// near-duplicates with bumped names. The user edits the destination
++	// by re-POSTing with the same name.
++	dests := make([]notify.Destination, 0, len(s.cfg.Notifications)+1)
++	replaced := false
++	for _, existing := range s.cfg.Notifications {
++		if existing.Name == d.Name {
++			dests = append(dests, d)
++			replaced = true
++			continue
++		}
++		dests = append(dests, existing)
++	}
++	if !replaced {
++		dests = append(dests, d)
++	}
++	if err := saveNotifications(dests); err != nil {
++		http.Error(w, "save: "+err.Error(), http.StatusInternalServerError)
++		return
++	}
++	s.cfg.Notifications = dests
++
++	w.Header().Set("Content-Type", "application/json")
++	_, _ = w.Write([]byte(`{"ok":true}`))
++}
++
++// handleNotificationsDelete removes by name. Idempotent — a missing
++// name returns 200 so the settings UI doesn't need to track local state.
++func (s *Server) handleNotificationsDelete(w http.ResponseWriter, r *http.Request) {
++	name := r.PathValue("name")
++	if name == "" {
++		http.Error(w, "missing name", http.StatusBadRequest)
++		return
++	}
++
++	s.notifMu.Lock()
++	defer s.notifMu.Unlock()
++	dests := s.cfg.Notifications[:0:0]
++	for _, d := range s.cfg.Notifications {
++		if d.Name == name {
++			continue
++		}
++		dests = append(dests, d)
++	}
++	if err := saveNotifications(dests); err != nil {
++		http.Error(w, "save: "+err.Error(), http.StatusInternalServerError)
++		return
++	}
++	s.cfg.Notifications = dests
++
++	w.Header().Set("Content-Type", "application/json")
++	_, _ = w.Write([]byte(`{"ok":true}`))
++}
++
++// handleNotificationsTest fires one sample notification at the named
++// destination so the user can verify the URL + token before saving. The
++// destination must already be configured — we don't accept a URL inline
++// here because that would let any browser session POST to any third-
++// party URL via this origin (open-relay risk).
++func (s *Server) handleNotificationsTest(w http.ResponseWriter, r *http.Request) {
++	var req struct {
++		Name string `json:"name"`
++	}
++	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++		http.Error(w, "bad request body: "+err.Error(), http.StatusBadRequest)
++		return
++	}
++	if req.Name == "" {
++		http.Error(w, "missing name", http.StatusBadRequest)
++		return
++	}
++
++	s.notifMu.RLock()
++	var dest *notify.Destination
++	for _, d := range s.cfg.Notifications {
++		if d.Name == req.Name {
++			d := d
++			dest = &d
++			break
++		}
++	}
++	s.notifMu.RUnlock()
++	if dest == nil {
++		http.Error(w, "destination not found", http.StatusNotFound)
++		return
++	}
++
++	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
++	defer cancel()
++	err := dest.Send(ctx, notify.Notification{
++		Title:   "harness-deck test",
++		Body:    "Test notification — " + time.Now().UTC().Format(time.RFC3339),
++		URL:     s.publicReportURL("harness-deck", "test"),
++		Project: "harness-deck",
++		Run:     "test",
++		Tag:     "test:" + req.Name,
++	})
++
++	w.Header().Set("Content-Type", "application/json")
++	if err != nil {
++		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
++		return
++	}
++	_, _ = w.Write([]byte(`{"ok":true}`))
++}
++
++// saveNotifications writes the destination list back to config.json,
++// round-tripping the rest of the file through map[string]any so unknown
++// future fields survive. Same pattern as cmd/harness-deck/register.go.
++func saveNotifications(dests []notify.Destination) error {
++	path := config.Path()
++	var current map[string]any
++	if data, err := os.ReadFile(path); err == nil {
++		_ = json.Unmarshal(data, &current)
++	}
++	if current == nil {
++		current = map[string]any{}
++	}
++	// Marshal the typed slice through JSON so the destination shape stays
++	// consistent with what config.Load expects to see.
++	encoded, err := json.Marshal(dests)
++	if err != nil {
++		return err
++	}
++	var decoded any
++	if err := json.Unmarshal(encoded, &decoded); err != nil {
++		return err
++	}
++	current["notifications"] = decoded
++
++	body, err := json.MarshalIndent(current, "", "  ")
++	if err != nil {
++		return err
++	}
++	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
++		return err
++	}
++	tmp := path + ".tmp"
++	if err := os.WriteFile(tmp, append(body, '\n'), 0o644); err != nil {
++		return err
++	}
++	return os.Rename(tmp, path)
++}
++
++// redactURL returns "<scheme>://<host>" so the settings UI shows what
++// destination the user is dealing with without echoing webhook tokens.
++// Falls back to the full URL when parsing fails (defensive: don't drop
++// the field entirely).
++func redactURL(raw string) string {
++	if raw == "" {
++		return ""
++	}
++	// Tiny manual split — avoids importing net/url for a one-line
++	// purpose; the URL was already validated at config load.
++	scheme := ""
++	rest := raw
++	if i := indexOfStr(raw, "://"); i >= 0 {
++		scheme = raw[:i] + "://"
++		rest = raw[i+3:]
++	}
++	if i := indexOfByte(rest, '/'); i >= 0 {
++		rest = rest[:i]
++	}
++	return scheme + rest
++}
++
++// Tiny helpers used by redactURL — pulled out so the function reads as
++// a single intent rather than mixing index math with the return value.
++func indexOfStr(s, sub string) int {
++	if sub == "" {
++		return 0
++	}
++	for i := 0; i+len(sub) <= len(s); i++ {
++		if s[i:i+len(sub)] == sub {
++			return i
++		}
++	}
++	return -1
++}
++
++func indexOfByte(s string, b byte) int {
++	for i := 0; i < len(s); i++ {
++		if s[i] == b {
++			return i
++		}
++	}
++	return -1
++}
++
+diff --git a/internal/server/push.go b/internal/server/push.go
+index 62ec1b3..084e718 100644
+--- a/internal/server/push.go
++++ b/internal/server/push.go
+@@ -3,11 +3,13 @@ package server
+ import (
+ 	"context"
+ 	"encoding/json"
++	"fmt"
+ 	"log"
+ 	"net/http"
+ 	"time"
+ 
+ 	"github.com/TaylorFinklea/harness-deck/internal/manifest"
++	"github.com/TaylorFinklea/harness-deck/internal/notify"
+ 	"github.com/TaylorFinklea/harness-deck/internal/push"
+ 	"github.com/TaylorFinklea/harness-deck/internal/respond"
+ 	"github.com/TaylorFinklea/harness-deck/internal/store"
+@@ -166,11 +168,17 @@ func blockPrompt(b manifest.Block) string {
+ 	return b.Type
+ }
+ 
+-// notifyNewAsks sends one push per ask that appeared in cur but not prev.
+-// First-tick prev is empty, so an existing inbox of asks does not spam
+-// the phone at startup — only delta from the first observed snapshot.
++// notifyNewAsks sends one push per ask that appeared in cur but not prev
++// AND fans the same notification out to every configured destination
++// (Slack / Discord / webhook). First-tick prev is empty, so an existing
++// inbox of asks does not spam either channel at startup — only delta
++// from the first observed snapshot.
+ func (s *Server) notifyNewAsks(prev, cur map[string]askDigest, entries map[string]store.Entry) {
+-	if !s.pushEnabled() || s.subs.Count() == 0 {
++	havePush := s.pushEnabled() && s.subs.Count() > 0
++	s.notifMu.RLock()
++	haveFanout := len(s.cfg.Notifications) > 0
++	s.notifMu.RUnlock()
++	if !havePush && !haveFanout {
+ 		return
+ 	}
+ 	for key, curAsks := range cur {
+@@ -184,17 +192,52 @@ func (s *Server) notifyNewAsks(prev, cur map[string]askDigest, entries map[strin
+ 			if title == "" {
+ 				title = entry.Run
+ 			}
+-			payload := push.Payload{
+-				Title:   entry.Project + " — " + title,
+-				Body:    prompt,
+-				Tag:     key + ":" + id,
+-				URL:     "/r/" + entry.Project + "/" + entry.Run,
+-				Project: entry.Project,
+-				Run:     entry.Run,
++			reportPath := "/r/" + entry.Project + "/" + entry.Run
++			if havePush {
++				go s.deliverPush(push.Payload{
++					Title:   entry.Project + " — " + title,
++					Body:    prompt,
++					Tag:     key + ":" + id,
++					URL:     reportPath, // service worker resolves against origin
++					Project: entry.Project,
++					Run:     entry.Run,
++				})
+ 			}
+-			go s.deliverPush(payload)
++			if haveFanout {
++				// Snapshot under the read lock so a CRUD edit happening
++				// mid-tick doesn't slice into a half-written slice.
++				s.notifMu.RLock()
++				dests := append([]notify.Destination(nil), s.cfg.Notifications...)
++				s.notifMu.RUnlock()
++				notify.Fanout(context.Background(), notify.Notification{
++					Title:   entry.Project + " — " + title,
++					Body:    prompt,
++					Tag:     key + ":" + id,
++					URL:     s.publicReportURL(entry.Project, entry.Run),
++					Project: entry.Project,
++					Run:     entry.Run,
++				}, dests, log.Printf)
++			}
++		}
++	}
++}
++
++// publicReportURL builds an absolute, externally-reachable URL for a
++// report — what Slack / Discord need so a click in chat lands on the
++// dashboard page. Prefers cfg.PublicURL when set; otherwise falls back
++// to bind+port+TLS-scheme, which works for localhost but produces
++// "0.0.0.0:7420" for an open bind (links won't resolve externally — the
++// PublicURL field exists to fix that).
++func (s *Server) publicReportURL(project, run string) string {
++	base := s.cfg.PublicURL
++	if base == "" {
++		scheme := "http"
++		if s.cfg.TLS.Enabled() {
++			scheme = "https"
+ 		}
++		base = fmt.Sprintf("%s://%s:%d", scheme, s.cfg.Bind, s.cfg.Port)
+ 	}
++	return base + "/r/" + project + "/" + run
+ }
+ 
+ // deliverPush sends one payload to every stored subscription, dropping
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 13fc618..92f0afc 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -10,6 +10,7 @@ import (
+ 	"log"
+ 	"net/http"
+ 	"path/filepath"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/TaylorFinklea/harness-deck/internal/assets"
+@@ -41,6 +42,9 @@ type Server struct {
+ 	// when nil the push endpoints return 503 and the watcher skips notifying.
+ 	pushKeys *push.Keys
+ 	subs     *push.Store
++	// notifMu guards cfg.Notifications + cfg.PublicURL against concurrent
++	// reads from the watcher and writes from /api/notifications/* CRUD.
++	notifMu sync.RWMutex
+ }
+ 
+ // New builds a Server and performs the initial report scan.
+@@ -88,6 +92,10 @@ func New(cfg config.Config) (*Server, error) {
+ 	mux.HandleFunc("GET /api/push/status", s.handlePushStatus)
+ 	mux.HandleFunc("POST /api/push/subscribe", s.handlePushSubscribe)
+ 	mux.HandleFunc("POST /api/push/unsubscribe", s.handlePushUnsubscribe)
++	mux.HandleFunc("GET /api/notifications", s.handleNotificationsList)
++	mux.HandleFunc("POST /api/notifications", s.handleNotificationsAdd)
++	mux.HandleFunc("DELETE /api/notifications/{name}", s.handleNotificationsDelete)
++	mux.HandleFunc("POST /api/notifications/test", s.handleNotificationsTest)
+ 	mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
+ 	mux.HandleFunc("GET /service-worker.js", s.handleServiceWorker)
+ 	mux.HandleFunc("GET /icon.svg", s.handleIcon)

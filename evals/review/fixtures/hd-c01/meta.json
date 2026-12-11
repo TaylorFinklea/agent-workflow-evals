@@ -1,0 +1,12 @@
+{
+  "id": "hd-c01",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "9df7fd0341046e55ef6ca965e2276a75f5389cda",
+  "fixing_commit": null,
+  "clean": true,
+  "security_sensitive": false,
+  "defects": [],
+  "chosen_because": "Adds the beads issue model and bd --json parsing (136 source lines); no later commit on origin/main touches internal/beads/parse.go or types.go, and all 136 added source lines still blame to this commit at origin/main.",
+  "diff_scope": "full"
+}

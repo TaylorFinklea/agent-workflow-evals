@@ -1,0 +1,333 @@
+diff --git a/cmd/harness-deck/main.go b/cmd/harness-deck/main.go
+index 2cb6807..06cb819 100644
+--- a/cmd/harness-deck/main.go
++++ b/cmd/harness-deck/main.go
+@@ -69,7 +69,7 @@ usage:
+   harness-deck render <report.json> [-o f]   render a manifest to HTML
+   harness-deck serve                         start the dashboard server
+   harness-deck open [--print]                open the dashboard in a dedicated window
+-  harness-deck new --project P --title T     scaffold a starter report.json
++  harness-deck new --title T [--template K]   scaffold a starter report.json
+   harness-deck register <path>               add a project root to the config
+   harness-deck contract [--publishing]       print the embedded report contract
+   harness-deck mcp                           start a stdio MCP server (optional)
+diff --git a/cmd/harness-deck/new.go b/cmd/harness-deck/new.go
+index be40d7a..1aa836c 100644
+--- a/cmd/harness-deck/new.go
++++ b/cmd/harness-deck/new.go
+@@ -21,24 +21,30 @@ import (
+ func cmdNew(args []string) {
+ 	fs := flag.NewFlagSet("new", flag.ExitOnError)
+ 	var (
+-		project = fs.String("project", "", "project name (default: git repo or cwd basename)")
+-		title   = fs.String("title", "", "report title (required)")
+-		id      = fs.String("id", "", "run id (default: YYYYMMDD-HHMM)")
+-		harness = fs.String("harness", "manual", "harness id: claude-code | pi-mono | opencode | codex | manual")
+-		agent   = fs.String("agent", "", "model id (optional)")
+-		kind    = fs.String("kind", "progress", "report kind: audit | progress | idea | ask | roadmap | debug")
+-		inRepo  = fs.Bool("in-repo", false, "write to <repo>/.harness/<id>/ instead of the central reports dir")
+-		out     = fs.String("out", "", "explicit output path (overrides --in-repo)")
+-		force   = fs.Bool("force", false, "overwrite if the target report.json already exists")
++		project  = fs.String("project", "", "project name (default: git repo or cwd basename)")
++		title    = fs.String("title", "", "report title (required)")
++		id       = fs.String("id", "", "run id (default: YYYYMMDD-HHMM)")
++		harness  = fs.String("harness", "manual", "harness id: claude-code | pi-mono | opencode | codex | manual")
++		agent    = fs.String("agent", "", "model id (optional)")
++		kind     = fs.String("kind", "progress", "report kind: audit | review | progress | idea | decision | roadmap | …")
++		template = fs.String("template", "", "scaffold from a template (also sets --kind), pre-filling blocks: "+templateNames())
++		inRepo   = fs.Bool("in-repo", false, "write to <repo>/.harness/<id>/ instead of the central reports dir")
++		out      = fs.String("out", "", "explicit output path (overrides --in-repo)")
++		force    = fs.Bool("force", false, "overwrite if the target report.json already exists")
+ 	)
+ 	fs.Usage = func() {
+ 		fmt.Fprint(os.Stderr, `usage: harness-deck new --title "TITLE" [flags]
++       harness-deck new --template audit   (title + kind default from the template)
+ 
+ Scaffold a starter harness-deck report.json with sensible defaults.
+ The file is written to ~/.harness/reports/<project>/<id>/report.json
+ unless --in-repo (writes to <repo>/.harness/<id>/) or --out (explicit
+ path) is given.
+ 
++With --template, the report is pre-filled with the block shapes that kind of
++report usually needs (see docs/PUBLISHING.md). Without it, you get a single
++placeholder prose block.
++
+ Flags:
+ `)
+ 		fs.PrintDefaults()
+@@ -46,10 +52,32 @@ Flags:
+ 	if err := fs.Parse(args); err != nil {
+ 		os.Exit(2)
+ 	}
++
++	tmpl := reportTemplate{blocks: defaultBlocks}
++	if *template != "" {
++		t, ok := reportTemplates[*template]
++		if !ok {
++			fmt.Fprintf(os.Stderr, "new: unknown template %q (want: %s)\n", *template, templateNames())
++			fs.Usage()
++			os.Exit(2)
++		}
++		tmpl = t
++	}
++
++	// A template can supply both a default title (one-flag `new --template
++	// audit` works) and a default kind (the template name), each overridden by
++	// the matching explicit flag.
+ 	if *title == "" {
+-		fmt.Fprintln(os.Stderr, "new: --title is required")
+-		fs.Usage()
+-		os.Exit(2)
++		if tmpl.title != "" {
++			*title = tmpl.title
++		} else {
++			fmt.Fprintln(os.Stderr, "new: --title is required (or pass --template)")
++			fs.Usage()
++			os.Exit(2)
++		}
++	}
++	if *template != "" && !flagSet(fs, "kind") {
++		*kind = *template
+ 	}
+ 
+ 	cwd, _ := os.Getwd()
+@@ -89,7 +117,7 @@ Flags:
+ 		os.Exit(1)
+ 	}
+ 
+-	body := starterReport(*project, *id, *title, *harness, *agent, *kind)
++	body := starterReport(*project, *id, *title, *harness, *agent, *kind, tmpl.blocks)
+ 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+ 		fatal("new: mkdir", err)
+ 	}
+@@ -97,14 +125,25 @@ Flags:
+ 		fatal("new: write", err)
+ 	}
+ 	fmt.Printf("wrote %s\n", target)
+-	fmt.Println("next: edit the prose block(s), then `harness-deck validate` and refresh the dashboard.")
++	if tmpl.interactive {
++		// Interactive templates ship an ask/decision/approval but scaffold as
++		// draft; remind the user to flip status so the question surfaces.
++		fmt.Println("next: fill in the placeholders, set status to \"awaiting-review\" once the question is real, then `harness-deck validate` and refresh the dashboard.")
++	} else {
++		fmt.Println("next: fill in the placeholder content, then `harness-deck validate` and refresh the dashboard.")
++	}
+ }
+ 
+ // starterReport produces a minimal-but-valid manifest as pretty JSON. We
+ // hand-build the string so the field order matches CONTRACT.md (schema /
+ // id / project / harness / agent? / title / kind / status / created /
+-// blocks) — agents tend to learn from the first example they see.
+-func starterReport(project, id, title, harness, agent, kind string) []byte {
++// blocks) — agents tend to learn from the first example they see. blocksJSON
++// is the JSON value of the "blocks" array (the default single-prose scaffold,
++// or a --template block set; see templates.go). It is spliced in verbatim, so
++// callers must pass a well-formed JSON array value — only the trusted
++// package-level constants in templates.go do, and TestNewTemplatesValidate
++// guards them.
++func starterReport(project, id, title, harness, agent, kind, blocksJSON string) []byte {
+ 	created := time.Now().UTC().Format(time.RFC3339)
+ 	var b strings.Builder
+ 	b.WriteString("{\n")
+@@ -119,17 +158,24 @@ func starterReport(project, id, title, harness, agent, kind string) []byte {
+ 	fmt.Fprintf(&b, "  %q: %q,\n", "kind", kind)
+ 	fmt.Fprintf(&b, "  %q: %q,\n", "status", "draft")
+ 	fmt.Fprintf(&b, "  %q: %q,\n", "created", created)
+-	b.WriteString("  \"blocks\": [\n")
+-	b.WriteString("    {\n")
+-	b.WriteString("      \"type\": \"prose\",\n")
+-	b.WriteString("      \"title\": \"summary\",\n")
+-	b.WriteString("      \"markdown\": \"Replace this prose block with the actual report content.\\n\\n- Add bullets, **bold**, `code`.\\n- Switch `status` to `awaiting-review` once you add interactive blocks (ask/decision/approval).\"\n")
+-	b.WriteString("    }\n")
+-	b.WriteString("  ]\n")
++	fmt.Fprintf(&b, "  %q: %s\n", "blocks", blocksJSON)
+ 	b.WriteString("}\n")
+ 	return []byte(b.String())
+ }
+ 
++// flagSet reports whether the named flag was explicitly passed on the command
++// line (as opposed to carrying its default). Used so an explicit --kind wins
++// over a template's default kind.
++func flagSet(fs *flag.FlagSet, name string) bool {
++	found := false
++	fs.Visit(func(f *flag.Flag) {
++		if f.Name == name {
++			found = true
++		}
++	})
++	return found
++}
++
+ // inferProject returns the basename of the nearest git repo root,
+ // falling back to the basename of dir.
+ func inferProject(dir string) string {
+diff --git a/cmd/harness-deck/templates.go b/cmd/harness-deck/templates.go
+new file mode 100644
+index 0000000..0192534
+--- /dev/null
++++ b/cmd/harness-deck/templates.go
+@@ -0,0 +1,164 @@
++package main
++
++import "strings"
++
++// A report template is a named scaffold: a default title plus the JSON value
++// of the manifest's "blocks" array, pre-filled with placeholder blocks the
++// user fills in. Templates pre-fill the block shapes docs/PUBLISHING.md
++// recommends so the common report kinds start from a useful skeleton instead
++// of a single empty prose panel.
++//
++// The blocks JSON is hand-written (type-first field order, same rationale as
++// starterReport — the file is the first example the user edits) and indented
++// to nest directly under a two-space top level. TestNewTemplatesValidate
++// parses and strict-validates every template, so a typo here fails the build.
++type reportTemplate struct {
++	title       string // default --title when the user gives none
++	blocks      string // JSON value of the "blocks" array
++	interactive bool   // ships an ask/decision/approval block (drives the next-step hint)
++}
++
++// templateOrder is the human-facing order for usage text and error messages
++// (roughly: report-on-past-work first, then forward-looking).
++var templateOrder = []string{"audit", "review", "progress", "decision", "idea"}
++
++var reportTemplates = map[string]reportTemplate{
++	"audit":    {title: "Audit", blocks: auditBlocks},
++	"review":   {title: "Code review", blocks: reviewBlocks, interactive: true},
++	"progress": {title: "Progress update", blocks: progressBlocks},
++	"decision": {title: "Decision", blocks: decisionBlocks, interactive: true},
++	"idea":     {title: "Idea", blocks: ideaBlocks, interactive: true},
++}
++
++// templateNames returns the templates as a "a | b | c" string in templateOrder
++// for the --template flag help and the unknown-template error.
++func templateNames() string { return strings.Join(templateOrder, " | ") }
++
++// defaultBlocks is the no-template scaffold: a single placeholder prose block.
++// Interpreted string (not raw) because the guidance text uses `code` spans.
++const defaultBlocks = `[
++    {
++      "type": "prose",
++      "title": "summary",
++      "markdown": "Replace this prose block with the actual report content.\n\n- Add bullets, **bold**, ` + "`code`" + `.\n- Switch ` + "`status`" + ` to ` + "`awaiting-review`" + ` once you add interactive blocks (ask/decision/approval)."
++    }
++  ]`
++
++// The template block sets below are raw strings, so a literal \n is the JSON
++// newline escape and the placeholder content deliberately avoids backticks.
++// Angle-bracketed <fill me in> placeholders render literally (the markdown
++// renderer HTML-escapes them).
++
++const auditBlocks = `[
++    {
++      "type": "prose",
++      "title": "summary",
++      "markdown": "What was audited and the headline finding.\n\n- **Scope:** <what you looked at>\n- **Verdict:** <go / conditional / no-go>"
++    },
++    {
++      "type": "table",
++      "title": "findings",
++      "columns": ["#", "severity", "finding", "where"],
++      "rows": [
++        ["1", "high", "<describe the finding>", "<file:line>"],
++        ["2", "med", "<describe the finding>", "<file:line>"]
++      ]
++    },
++    {
++      "type": "recommendations",
++      "title": "fixes",
++      "items": [
++        {"id": "r1", "markdown": "<the first fix to make>"},
++        {"id": "r2", "markdown": "<the next fix>"}
++      ]
++    },
++    {
++      "type": "callout",
++      "level": "warn",
++      "tag": "before you act",
++      "markdown": "<the one risk the user must weigh first>"
++    }
++  ]`
++
++const reviewBlocks = `[
++    {
++      "type": "prose",
++      "title": "what was reviewed",
++      "markdown": "Branch, PR, or files under review and the overall read.\n\n- **Scope:** <what changed>\n- **Recommendation:** <approve / request changes>"
++    },
++    {
++      "type": "recommendations",
++      "title": "review comments",
++      "items": [
++        {"id": "c1", "markdown": "<file:line — the issue and the suggested change>"},
++        {"id": "c2", "markdown": "<the next comment>"}
++      ]
++    },
++    {
++      "type": "approval",
++      "title": "sign-off",
++      "id": "review-signoff",
++      "prompt": "Approve these changes, or request changes? Add specifics in the note."
++    }
++  ]`
++
++const progressBlocks = `[
++    {
++      "type": "prose",
++      "title": "what happened",
++      "markdown": "Where the work stands now.\n\n- **Done:** <what landed>\n- **In progress:** <what is active>\n- **Blocked:** <anything stuck, or none>"
++    },
++    {
++      "type": "recommendations",
++      "title": "next steps",
++      "items": [
++        {"id": "n1", "markdown": "<the next action>"},
++        {"id": "n2", "markdown": "<the action after that>"}
++      ]
++    }
++  ]`
++
++const decisionBlocks = `[
++    {
++      "type": "prose",
++      "title": "context",
++      "markdown": "The decision to make and why it matters now.\n\n- **Question:** <what are we deciding>\n- **Constraints:** <what bounds the choice>"
++    },
++    {
++      "type": "decision",
++      "title": "the decision",
++      "id": "the-call",
++      "prompt": "Which option should we take?",
++      "a": {
++        "tag": "A",
++        "title": "<option A>",
++        "items": [
++          {"kind": "pro", "text": "<an upside of A>"},
++          {"kind": "con", "text": "<a downside of A>"}
++        ]
++      },
++      "b": {
++        "tag": "B",
++        "title": "<option B>",
++        "items": [
++          {"kind": "pro", "text": "<an upside of B>"},
++          {"kind": "con", "text": "<a downside of B>"}
++        ]
++      }
++    }
++  ]`
++
++const ideaBlocks = `[
++    {
++      "type": "prose",
++      "title": "the idea",
++      "markdown": "The pitch in a few lines.\n\n- **Problem:** <what is annoying today>\n- **Proposal:** <what to build or change>\n- **Why now:** <the trigger>"
++    },
++    {
++      "type": "ask",
++      "title": "go / no-go",
++      "id": "pursue",
++      "prompt": "Worth pursuing?",
++      "mode": "yesno"
++    }
++  ]`

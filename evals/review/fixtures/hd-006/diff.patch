@@ -1,0 +1,89 @@
+diff --git a/internal/herdr/herdr.go b/internal/herdr/herdr.go
+index bfed801..cdb9472 100644
+--- a/internal/herdr/herdr.go
++++ b/internal/herdr/herdr.go
+@@ -6,7 +6,9 @@ package herdr
+ 
+ import (
+ 	"context"
++	"os"
+ 	"os/exec"
++	"path/filepath"
+ )
+ 
+ // Agent is one herdr-managed agent terminal.
+@@ -56,3 +58,40 @@ func (c *Client) Read(ctx context.Context, target string) (string, bool, error)
+ 	}
+ 	return parseRead(out)
+ }
++
++// resolveBin finds an executable: $PATH first, then the given fallback paths
++// (absolute). Mirrors usage.opencodeBin — the dashboard runs under launchd's
++// minimal PATH, so a bare LookPath fails even when herdr is installed.
++func resolveBin(name string, fallbacks []string) (string, bool) {
++	if p, err := exec.LookPath(name); err == nil {
++		return p, true
++	}
++	for _, c := range fallbacks {
++		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
++			return c, true
++		}
++	}
++	return "", false
++}
++
++// New resolves the herdr binary. ok=false means herdr is not installed; the
++// caller should leave the feature dark.
++func New() (*Client, bool) {
++	fallbacks := []string{"/opt/homebrew/bin/herdr", "/usr/local/bin/herdr"}
++	if h, err := os.UserHomeDir(); err == nil {
++		fallbacks = append(fallbacks, filepath.Join(h, ".local", "bin", "herdr"))
++	}
++	bin, ok := resolveBin("herdr", fallbacks)
++	if !ok {
++		return nil, false
++	}
++	return &Client{bin: bin}, true
++}
++
++// Send delivers text + Enter into the target pane so a blocked agent receives
++// the user's answer. Argv verified: `herdr pane run <pane_id> <text>` (Enter
++// included; no `--` separator).
++func (c *Client) Send(ctx context.Context, target, text string) error {
++	cmd := exec.CommandContext(ctx, c.bin, "pane", "run", target, text)
++	return cmd.Run()
++}
+diff --git a/internal/herdr/herdr_test.go b/internal/herdr/herdr_test.go
+new file mode 100644
+index 0000000..b363dad
+--- /dev/null
++++ b/internal/herdr/herdr_test.go
+@@ -0,0 +1,28 @@
++package herdr
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestResolveBinProbesDir(t *testing.T) {
++	dir := t.TempDir()
++	// Use a name that is guaranteed not to exist in $PATH so the fallback probe
++	// path is exercised (herdr itself may be installed on this machine).
++	const fakeName = "herdr-test-probe-xyz"
++	bin := filepath.Join(dir, fakeName)
++	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	got, ok := resolveBin(fakeName, []string{filepath.Join(dir, "nope"), bin})
++	if !ok || got != bin {
++		t.Fatalf("resolveBin = (%q,%v), want (%q,true)", got, ok, bin)
++	}
++}
++
++func TestResolveBinMissing(t *testing.T) {
++	if got, ok := resolveBin("herdr-nonexistent-xyz", []string{"/no/such/path"}); ok {
++		t.Fatalf("resolveBin found %q, want not found", got)
++	}
++}

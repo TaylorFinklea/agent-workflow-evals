@@ -1,0 +1,15 @@
+{
+  "id": "hd-007",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "3292e4a72007390148291f426d12cabd6b32788c",
+  "fixing_commit": "b074c6bc3b0d92839bba0c6274eab40e93f05476",
+  "clean": false,
+  "security_sensitive": true,
+  "defects": [
+    "httpError (internal/usage/usage.go, also built in opencode.go serverGet) stores the external provider's raw HTTP error response body and its Error() string includes up to 160 bytes of it; that string becomes Sample.Err, which is served on the unauthenticated /api/usage endpoint, disclosing provider account/error details to any client.",
+    "extractOpenCodeUsage (internal/usage/opencode.go) scans a fixed 300-byte window after the key instead of the key's own object, so when the requested block (e.g. rollingUsage) lacks usagePercent or resetInSec, the regex picks up the values from the following sibling block (e.g. weeklyUsage) and reports wrong numbers instead of failing."
+  ],
+  "chosen_because": "One security disclosure (error bodies over an unauthenticated endpoint) and one tolerant-parser bug, both introduced by the same feature commit.",
+  "diff_scope": "source files only: internal/usage/usage.go, internal/usage/opencode.go, internal/usage/openrouter.go, internal/server/server.go"
+}

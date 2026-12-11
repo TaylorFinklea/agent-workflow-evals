@@ -1,0 +1,14 @@
+{
+  "id": "hd-002",
+  "repo_url": "https://github.com/TaylorFinklea/harness-deck",
+  "repo_name": "harness-deck",
+  "introducing_commit": "7d3cfe318c4dd0a989f4607ab335dfb9cfd6cfaa",
+  "fixing_commit": "103f672b8ed4d2ea910ec8ac778b48dfa5d1b310",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "handleRespond in internal/server/server.go runs notify.Run synchronously inside the HTTP request, and notify.Run (internal/notify/notify.go) uses exec.Command with no timeout or context, so a slow or hanging user-configured notify command blocks the response POST indefinitely and also delays the store rescan and SSE broadcast that follow it."
+  ],
+  "chosen_because": "Resource-bounds/blocking bug: an external command executed with no deadline on the request path, visible directly in the added notify.go and the handler that calls it.",
+  "diff_scope": "source files only (non-test, non-doc): cmd/harness-deck/main.go, internal/assets/assets.go, internal/assets/respond.js, internal/manifest/{blocks,manifest,validate}.go, internal/notify/notify.go, internal/render/render.go, internal/render/templates/{blocks,page}.tmpl, internal/respond/respond.go, internal/server/server.go, internal/store/store.go"
+}
