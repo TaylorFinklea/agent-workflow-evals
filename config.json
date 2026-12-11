@@ -22,6 +22,7 @@
     "ask": {
       "luna": ["codex", "exec", "--skip-git-repo-check", "-m", "gpt-6-luna", "-s", "read-only", "-C", "{cwd}", "{prompt}"],
       "haiku": ["claude", "-p", "--model", "haiku", "{prompt}"],
+      "astra": ["codex", "exec", "--skip-git-repo-check", "-m", "gpt-6.3-astra", "-c", "model_reasoning_effort=high", "-s", "read-only", "-C", "{cwd}", "{prompt}"],
       "sonnet": ["claude", "-p", "--model", "sonnet", "{prompt}"],
       "opus": ["claude", "-p", "--model", "opus", "{prompt}"]
     },

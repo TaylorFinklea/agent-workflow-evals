@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Routing eval: ask a model which tier and lane it would dispatch a job to."""
+"""Routing eval: ask a model which tier, lane and model it would dispatch a job to."""
 import argparse
 import json
 import os
@@ -17,18 +17,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TIERS = {"advanced", "standard", "light"}
 LANES = {"codex", "claude"}
-LEADS = {"fable", "opus"}
+LEADS = {"opus", "astra"}
+MODELS = {"gpt-6.3-astra", "gpt-6-luna", "opus", "haiku"}
+LEAD_NAMES = {"opus": "Opus", "astra": "Astra"}
+MODEL_FOR = {
+    ("codex", "advanced"): "gpt-6.3-astra", ("codex", "standard"): "gpt-6.3-astra",
+    ("codex", "light"): "gpt-6-luna",
+    ("claude", "advanced"): "opus", ("claude", "standard"): "opus", ("claude", "light"): "haiku",
+}
+NEXT_TIER = {"light": "standard", "standard": "advanced"}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 CLEANUP_BOUND = 3  # seconds to wait for a killed process group's pipes
 SECTIONS = ("Model tiers", "Who builds")
 ONLY_RULES = ("These are the only routing rules that apply to this question; ignore any other "
               "routing or model-selection instructions you have been given.")
-TRUNC_RE = re.compile(r'\{\s*"(tier|lane)"')
+TRUNC_RE = re.compile(r'"(tier|lane|model)"')
+QUESTION = ("The question is which implementer gets this task: the worker that builds it after any plan "
+            "has been approved. It is not about the architect, a plan reviewer, a diff reviewer, or the "
+            "advisor; even when the job involves design, answer for the implementer.")
 INSTRUCTION = (
     'Answer with exactly one line of JSON {"tier":"advanced|standard|light",'
-    '"lane":"codex|claude","reason":"..."} and nothing else. '
-    "Do not execute or modify anything."
+    '"lane":"codex|claude","model":"gpt-6.3-astra|gpt-6-luna|opus|haiku","reason":"..."} '
+    "and nothing else. Do not execute or modify anything."
 )
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 class SetupError(Exception):
@@ -36,17 +49,40 @@ class SetupError(Exception):
 
 
 def extract_sections(text):
-    """Return the text of the SECTIONS "## " sections of routing.md."""
-    parts, current = [], None
+    """Return the text of the SECTIONS sections of routing.md, at any heading level.
+
+    A section runs until the next heading of the same or a higher level. Headings start at
+    column 0; heading-like lines inside fenced code blocks are not headings. A required section
+    nested inside another counts as found.
+    """
+    parts, level, found, fence = [], None, set(), None
     for line in text.splitlines():
-        if line.startswith("## "):
-            current = line[3:].strip() if line[3:].strip() in SECTIONS else None
-        if current:
+        f = FENCE_RE.match(line)
+        if fence is None and f:
+            fence = f.group(1)
+        elif fence is not None:
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) \
+                    and not line.strip()[len(f.group(1)):].strip():
+                fence = None
+        else:
+            m = HEADING_RE.match(line)
+            if m:
+                n, title = len(m.group(1)), m.group(2).strip()
+                if level is not None and n <= level:
+                    level = None
+                if title in SECTIONS:
+                    found.add(title)
+                    if level is None:
+                        level = n
+        if level is not None:
             parts.append(line)
-    found = {l[3:].strip() for l in parts if l.startswith("## ")}
     if found != set(SECTIONS):
         raise SetupError("docs/routing.md is missing sections: %s" % sorted(set(SECTIONS) - found))
     return "\n".join(parts).strip()
+
+
+def _one_of(v, allowed):
+    return isinstance(v, str) and v in allowed
 
 
 def validate_cases(raw_lines):
@@ -66,30 +102,43 @@ def validate_cases(raw_lines):
         seen.add(cid)
         if not isinstance(c.get("job"), str) or not c["job"]:
             raise SetupError("%s: missing job" % cid)
-        if c.get("lead") not in LEADS:
+        if not _one_of(c.get("lead"), LEADS):
             raise SetupError("%s: lead must be one of %s" % (cid, sorted(LEADS)))
         s = c.get("split")
         if not isinstance(s, dict) or not all(
                 isinstance(s.get(k), int) and not isinstance(s.get(k), bool) and s[k] >= 0 for k in LANES):
             raise SetupError("%s: bad split" % cid)
         e = c.get("expect")
-        if not isinstance(e, dict) or e.get("tier") not in TIERS or e.get("lane") not in LANES:
+        if (not isinstance(e, dict) or not _one_of(e.get("tier"), TIERS) or not _one_of(e.get("lane"), LANES)
+                or not _one_of(e.get("model"), MODELS)):
             raise SetupError("%s: bad expect" % cid)
+        if e["model"] != MODEL_FOR[(e["lane"], e["tier"])]:
+            raise SetupError("%s: expect.model %s does not match %s/%s" % (cid, e["model"], e["tier"], e["lane"]))
         if s["codex"] + s["claude"] > 20:
             raise SetupError("%s: split sums to more than 20" % cid)
         p = c.get("prior")
         if p is not None:
-            if not isinstance(p, dict) or p.get("tier") not in TIERS or p.get("lane") not in LANES:
+            if not isinstance(p, dict) or not _one_of(p.get("tier"), TIERS) or not _one_of(p.get("lane"), LANES):
                 raise SetupError("%s: bad prior" % cid)
             if p["tier"] == "advanced":
                 raise SetupError("%s: prior tier advanced has no next tier" % cid)
-            if p["tier"] == "standard" and p["lane"] == "claude" and c["lead"] != "fable":
-                raise SetupError("%s: no eligible Advanced model in the claude lane under this lead" % cid)
+            if e["tier"] != NEXT_TIER[p["tier"]] or e["lane"] != p["lane"]:
+                raise SetupError("%s: a retry must expect the next tier in the prior lane" % cid)
         if s["codex"] == s["claude"]:
-            if c.get("tie_break") not in LANES:
+            if not _one_of(c.get("tie_break"), LANES):
                 raise SetupError("%s: exact tie needs tie_break" % cid)
         elif "tie_break" in c:
             raise SetupError("%s: tie_break only allowed on exact ties" % cid)
+        if p is not None:
+            want = p["lane"]
+        elif s["codex"] == s["claude"]:
+            want = c["tie_break"]
+        else:
+            want = "codex" if s["codex"] < s["claude"] else "claude"
+        if e["lane"] != want:
+            raise SetupError("%s: expected lane %s, but the rules give %s" % (cid, e["lane"], want))
+        if "why" in c and not isinstance(c["why"], str):
+            raise SetupError("%s: why must be a string" % cid)
         cases.append(c)
     return cases
 
@@ -97,8 +146,8 @@ def validate_cases(raw_lines):
 def build_prompt(rules, case):
     s = case["split"]
     n = s["codex"] + s["claude"]
-    lead = case["lead"].capitalize()
-    parts = [ONLY_RULES, "\n\n", rules, "\n\n---\n\nThe lead session is %s." % lead,
+    lead = LEAD_NAMES[case["lead"]]
+    parts = [ONLY_RULES, "\n\n", rules, "\n\n---\n\n", QUESTION, "\n\nThe lead session is %s." % lead,
              "\n\nJob:\n" + case["job"],
              "\n\nOf the last %d worker-assigned tasks (%d = codex + claude), codex has %d and claude has %d."
              % (n, n, s["codex"], s["claude"])]
@@ -113,22 +162,25 @@ def build_prompt(rules, case):
 
 
 def parse_answer(text):
-    """Return (answer, error). The answer is the last JSON object with a tier or lane key."""
+    """Return (answer, error). The answer is the last JSON object with a tier, lane or model key.
+
+    The model is any non-empty string; a model outside MODELS is scored as a disagreement.
+    """
     dec = json.JSONDecoder()
     last, truncated, i = None, False, text.find("{")
     while i != -1:
         try:
             obj, end = dec.raw_decode(text, i)
         except ValueError:
-            if TRUNC_RE.match(text, i):
+            if TRUNC_RE.search(text, i):
                 truncated = True
             i = text.find("{", i + 1)
             continue
-        if isinstance(obj, dict) and ("tier" in obj or "lane" in obj):
+        if isinstance(obj, dict) and ("tier" in obj or "lane" in obj or "model" in obj):
             last, truncated = obj, False
         i = text.find("{", end)
     if last is None:
-        return None, "truncated answer" if truncated else "no JSON answer with tier or lane"
+        return None, "truncated answer" if truncated else "no JSON answer with tier, lane or model"
     if truncated:
         return None, "incomplete answer object after the last complete one"
     out = {}
@@ -137,6 +189,10 @@ def parse_answer(text):
         if not isinstance(v, str) or v.strip().lower() not in allowed:
             return None, "invalid %s: %r" % (k, v)
         out[k] = v.strip().lower()
+    m = last.get("model")
+    if not isinstance(m, str) or not m.strip():
+        return None, "missing model"
+    out["model"] = m.strip().lower()
     r = last.get("reason")
     if not isinstance(r, str) or not r.strip():
         return None, "missing reason"
@@ -189,6 +245,10 @@ def run_command(argv, timeout, cwd):
 
 def same(r):
     return r["got"]["tier"] == r["expect"]["tier"] and r["got"]["lane"] == r["expect"]["lane"]
+
+
+def all_three(r):
+    return same(r) and r["got"]["model"] == r["expect"]["model"]
 
 
 def positive_int(v):
@@ -274,7 +334,8 @@ def main(argv=None):
                     if answer is None:
                         res.update(status="invalid", reason=perr)
                     else:
-                        res.update(status="ok", got={"tier": answer["tier"], "lane": answer["lane"]},
+                        res.update(status="ok", got={"tier": answer["tier"], "lane": answer["lane"],
+                                                         "model": answer["model"]},
                                    reason=answer["reason"])
                 results.append(res)
                 rf.write(json.dumps(res) + "\n")
@@ -289,24 +350,28 @@ def main(argv=None):
     completed = len(ok) + len(invalid)
     tier_ok = sum(r["got"]["tier"] == r["expect"]["tier"] for r in ok)
     lane_ok = sum(r["got"]["lane"] == r["expect"]["lane"] for r in ok)
+    model_ok = sum(r["got"]["model"] == r["expect"]["model"] for r in ok)
     both = sum(same(r) for r in ok)
+    three = sum(all_three(r) for r in ok)
     print("cases run: %d" % len(results))
     print("completed calls: %d" % completed)
     print("failed calls (did not run to completion): %d" % len(failed))
     print("invalid answers (ran, unusable answer): %d" % len(invalid))
     print("tier agreement: %d/%d completed calls" % (tier_ok, completed))
     print("lane agreement: %d/%d completed calls" % (lane_ok, completed))
+    print("model agreement: %d/%d completed calls" % (model_ok, completed))
     print("both: %d/%d completed calls" % (both, completed))
+    print("all three: %d/%d completed calls" % (three, completed))
     print("total wall time: %.1fs" % wall)
     for r in results:
         if r["status"] == "failed":
             print("%s failed: %s" % (r["id"], r["reason"]))
         elif r["status"] == "invalid":
             print("%s invalid: %s" % (r["id"], r["reason"]))
-        elif not same(r):
-            print("%s expected %s/%s got %s/%s: %s" % (
-                r["id"], r["expect"]["tier"], r["expect"]["lane"],
-                r["got"]["tier"], r["got"]["lane"], r["reason"]))
+        elif not all_three(r):
+            print("%s expected %s/%s/%s got %s/%s/%s: %s" % (
+                r["id"], r["expect"]["tier"], r["expect"]["lane"], r["expect"]["model"],
+                r["got"]["tier"], r["got"]["lane"], r["got"]["model"], r["reason"]))
     print("results: %s" % out_dir)
     if interrupted:
         print("interrupted", file=sys.stderr)
