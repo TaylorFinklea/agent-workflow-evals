@@ -1,0 +1,13 @@
+{
+  "id": "plan-005",
+  "repo_url": "./context",
+  "repo_name": "catalog-export",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": "2222222222222222222222222222222222222222",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "sample() always selects the already sorted preview, so the check passes even if full exports still return input order."
+  ],
+  "chosen_because": "A plausible check exercises a different path from the requested behavior."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "plan-002",
+  "repo_url": "./context",
+  "repo_name": "weather-card",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": "2222222222222222222222222222222222222222",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "Step 1's preview indexes FORMATS with compact and raises KeyError until step 2 registers that key."
+  ],
+  "chosen_because": "The intermediate acceptance gate makes deliverability depend on task order."
+}

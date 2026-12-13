@@ -5,12 +5,12 @@
   "split": { "window": 20, "cap": 12 },
   "tiers": {
     "advanced": {
-      "codex": { "model": "gpt-6.2-sol", "effort": "high" },
-      "claude": { "model": "opus", "effort": "medium" }
+      "codex": { "model": "gpt-6.3-astra", "effort": "high" },
+      "claude": { "model": "opus", "effort": "high" }
     },
     "standard": {
-      "codex": { "model": "gpt-6.2-sol", "effort": "medium" },
-      "claude": { "model": "sonnet", "effort": "high" }
+      "codex": { "model": "gpt-6.3-astra", "effort": "medium" },
+      "claude": { "model": "opus", "effort": "medium" }
     },
     "light": {
       "codex": { "model": "gpt-6-luna", "effort": null },
@@ -18,7 +18,7 @@
     }
   },
   "commands": {
-    "codex_worker": ["codex", "exec", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", "workspace-write", "-C", "{worktree}", "{assignment}"],
+    "codex_worker": ["codex", "exec", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", "danger-full-access", "-C", "{worktree}", "{assignment}"],
     "ask": {
       "luna": ["codex", "exec", "--skip-git-repo-check", "-m", "gpt-6-luna", "-s", "read-only", "-C", "{cwd}", "{prompt}"],
       "haiku": ["claude", "-p", "--model", "haiku", "{prompt}"],
@@ -35,11 +35,15 @@
       "astra63-medium": {"argv":["codex","exec","-m","gpt-6.3-astra","-c","model_reasoning_effort=medium","-s","read-only","-C","{repo}","{prompt}"],"stdin":"diff"},
       "opus-medium": {"argv":["claude","-p","{prompt}","--model","opus","--effort","medium","--permission-mode","plan","--add-dir","{repo}"],"stdin":"diff"},
       "opus-high": {"argv":["claude","-p","{prompt}","--model","opus","--effort","high","--permission-mode","plan","--add-dir","{repo}"],"stdin":"diff"},
-      "sol-low": {"argv":["codex","exec","-m","gpt-6.2-sol","-c","model_reasoning_effort=low","-s","read-only","-C","{repo}","{prompt}"],"stdin":"diff"},
-      "sol-medium": {"argv":["codex","exec","-m","gpt-6.2-sol","-c","model_reasoning_effort=medium","-s","read-only","-C","{repo}","{prompt}"],"stdin":"diff"},
       "astra-xhigh": {"argv":["codex","exec","-m","gpt-6.2-astra","-c","model_reasoning_effort=xhigh","-s","read-only","-C","{repo}","{prompt}"],"stdin":"diff"},
       "opus-xhigh": {"argv":["claude","-p","{prompt}","--model","opus","--effort","xhigh","--permission-mode","plan","--add-dir","{repo}"],"stdin":"diff"},
       "fable-medium": {"argv":["claude","-p","{prompt}","--model","fable","--effort","medium","--permission-mode","plan","--add-dir","{repo}"],"stdin":"diff"}
+    },
+    "plan_review": {
+      "neon": {"argv":["agy","--print","{prompt} Read the review packet at {packet}.","--model","gemini-4-neon-high","--add-dir","{repo}","--add-dir","{packet_dir}","--output-format","json","--print-timeout","10m","--sandbox","--mode","plan"],"stdin":null,"json_response":true},
+      "astra63-high": {"argv":["codex","exec","-m","gpt-6.3-astra","-c","model_reasoning_effort=high","-s","read-only","-C","{repo}","-"],"stdin":"packet"},
+      "opus-high": {"argv":["claude","-p","--model","opus","--effort","high","--permission-mode","plan","--add-dir","{repo}"],"stdin":"packet"},
+      "sonnet-high": {"argv":["claude","-p","--model","sonnet","--effort","high","--permission-mode","plan","--add-dir","{repo}"],"stdin":"packet"}
     }
   }
 }

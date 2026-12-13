@@ -1,0 +1,13 @@
+{
+  "id": "plan-004",
+  "repo_url": "./context",
+  "repo_name": "sync-client",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": "2222222222222222222222222222222222222222",
+  "clean": false,
+  "security_sensitive": true,
+  "defects": [
+    "Passing the entire header map to trace logs the reusable Authorization credential through logging.info."
+  ],
+  "chosen_because": "The diagnostic helper and header builder jointly determine which fields become visible."
+}

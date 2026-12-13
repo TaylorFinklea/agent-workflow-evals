@@ -1,0 +1,11 @@
+{
+  "id": "plan-007",
+  "repo_url": "./context",
+  "repo_name": "search-window",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": null,
+  "clean": true,
+  "security_sensitive": false,
+  "defects": [],
+  "chosen_because": "The caller owns the default and the checks cover both sides of the new limit."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "plan-008",
+  "repo_url": "./context",
+  "repo_name": "event-digest",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": "2222222222222222222222222222222222222222",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "recent sorts descending, so selecting the last record returns the oldest event instead of the newest."
+  ],
+  "chosen_because": "The ordering contract determines which end of the result to read."
+}

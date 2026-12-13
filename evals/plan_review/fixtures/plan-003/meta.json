@@ -1,0 +1,11 @@
+{
+  "id": "plan-003",
+  "repo_url": "./context",
+  "repo_name": "report-builder",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": null,
+  "clean": true,
+  "security_sensitive": false,
+  "defects": [],
+  "chosen_because": "A small wording change with boundary checks provides a control."
+}

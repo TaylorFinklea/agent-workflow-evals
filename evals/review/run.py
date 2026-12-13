@@ -1,6 +1,7 @@
 """Run independent reviews of fixture diffs and prepare a manual scoring sheet."""
 
 import argparse
+from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -38,7 +39,6 @@ SHEET_FIELDS = (
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.IGNORECASE)
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
-PLACEHOLDERS = {"prompt", "repo", "diff", "diff_dir"}
 SCP_REMOTE = re.compile(r"^[^/@:]+@(?:\[[^\]]+\]|[^/:]+):")
 
 
@@ -53,7 +53,7 @@ class Fixture:
     patch: bytes
 
 
-def read_fixture(directory):
+def read_metadata(directory):
     meta_path = directory / "meta.json"
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -84,6 +84,12 @@ def read_fixture(directory):
         require(bool(defects), "buggy fixtures require at least one defect")
         require(isinstance(fixing, str) and SHA.fullmatch(fixing), "fixing_commit must be a full Git commit hash")
         require(fixing.lower() != meta["introducing_commit"].lower(), "fixing_commit must differ from introducing_commit")
+    return meta
+
+
+def read_fixture(directory):
+    meta = read_metadata(directory)
+    fixing, defects = meta["fixing_commit"], meta["defects"]
     patch = directory / "diff.patch"
     if patch.is_symlink() or not patch.is_file():
         raise ValueError(f"{patch}: expected a regular diff file")
@@ -97,8 +103,8 @@ def read_fixture(directory):
         ("chosen_because", [meta["chosen_because"]]),
         ("fixing_commit", [fixing[:7]] if fixing else []),
     ):
-        require(not any(value.strip().casefold() in patch_text for value in values),
-                f"diff.patch contains {label} answer text")
+        if any(value.strip().casefold() in patch_text for value in values):
+            raise ValueError(f"{directory}/meta.json: diff.patch contains {label} answer text")
     return Fixture(meta["id"], meta["repo_url"],
                    meta["introducing_commit"].lower(), fixing.lower() if fixing else None,
                    meta["clean"], len(defects), patch_bytes)
@@ -111,12 +117,12 @@ def names(value):
     return items
 
 
-def load_reviewers(path, selected):
+def load_reviewers(path, selected, section="review", payload="diff"):
     config = json.loads(path.read_text(encoding="utf-8"))
     try:
-        commands = config["commands"]["review"]
+        commands = config["commands"][section]
     except (KeyError, TypeError) as exc:
-        raise ValueError(f"{path}: expected commands.review") from exc
+        raise ValueError(f"{path}: expected commands.{section}") from exc
     reviewers = {}
     for name in selected:
         spec = commands.get(name) if isinstance(commands, dict) else None
@@ -126,18 +132,18 @@ def load_reviewers(path, selected):
         if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv) or not argv[0]:
             raise ValueError(f"{path}: {name}.argv must be a nonempty list of strings with an executable")
         stdin = spec.get("stdin")
-        if stdin not in (None, "diff"):
-            raise ValueError(f"{path}: {name}.stdin must be null or 'diff'")
+        if stdin not in (None, payload):
+            raise ValueError(f"{path}: {name}.stdin must be null or '{payload}'")
         placeholders = {key for arg in argv for key in PLACEHOLDER.findall(arg)}
-        unknown = placeholders - PLACEHOLDERS
+        unknown = placeholders - {"prompt", "repo", payload, payload + "_dir"}
         if unknown:
             raise ValueError(f"{path}: {name}.argv has unknown placeholders: {', '.join(sorted(unknown))}")
-        if stdin is None and "diff" not in placeholders:
-            raise ValueError(f"{path}: {name}.argv must use {{diff}} when stdin is null")
+        if stdin is None and payload not in placeholders:
+            raise ValueError(f"{path}: {name}.argv must use {{{payload}}} when stdin is null")
         json_response = spec.get("json_response", False)
         if type(json_response) is not bool:
             raise ValueError(f"{path}: {name}.json_response must be a boolean")
-        reviewers[name] = argv, stdin == "diff", json_response
+        reviewers[name] = argv, stdin == payload, json_response
     return reviewers
 
 
@@ -210,8 +216,8 @@ def checkout(fixture, bare, private_bare, worktree):
         raise ValueError("expected a detached, depth-one checkout at the introducing commit")
 
 
-def reviewer_argv(template, worktree, patch):
-    paths = {"prompt": PROMPT, "repo": str(worktree), "diff": str(patch), "diff_dir": str(patch.parent)}
+def reviewer_argv(template, worktree, patch, prompt=PROMPT, payload="diff"):
+    paths = {"prompt": prompt, "repo": str(worktree), payload: str(patch), payload + "_dir": str(patch.parent)}
     return [PLACEHOLDER.sub(lambda match: paths[match[1]], arg) for arg in template]
 
 
@@ -230,7 +236,64 @@ def collect_after_stop(process):
         return exc.output or b"", exc.stderr or b""
 
 
-def run_reviewer(argv, send_diff, json_response, patch, worktree, timeout):
+def checkout_snapshot(directory, prefix=""):
+    # Plan inputs are untracked. Git status alone cannot detect edits to them.
+    snapshot = {}
+    for path in directory.iterdir():
+        name = prefix + path.name
+        mode = path.lstat().st_mode
+        if path.is_symlink():
+            value = os.readlink(path)
+        elif path.is_dir():
+            snapshot.update(checkout_snapshot(path, name + "/"))
+            continue
+        elif path.is_file():
+            with path.open("rb") as handle:
+                value = hashlib.file_digest(handle, "sha256").digest()
+        else:
+            value = None
+        snapshot[name] = mode, value
+    return snapshot
+
+
+def git_snapshot(worktree, git_dir):
+    # Linked worktrees store HEAD and the index outside the checkout.
+    head = git("-C", str(worktree), "rev-parse", "--verify", "HEAD", check=False)
+    index = git("-C", str(worktree), "ls-files", "-s")
+    return (git_dir / "HEAD").read_bytes(), head.stdout, index.stdout
+
+
+def run_reviewer(argv, send_diff, json_response, patch, worktree, timeout, private_paths):
+    def leaks(value):
+        return any(re.search(re.escape(path) + r"(?![\w-]|\.[\w-])", value) for path in private_paths)
+
+    def safe_entry(entry):
+        if leaks(entry):
+            return False
+        if not os.path.isabs(entry):
+            return True
+        normalized = Path(os.path.normpath(entry))
+        return not any(normalized.is_relative_to(path) for path in private_paths)
+
+    env = git_environment()
+    env.pop("OLDPWD", None)
+    for key, value in list(env.items()):
+        parts = value.split(os.pathsep)
+        if (key.endswith(("PATH", "PATHS")) or key in ("XDG_DATA_DIRS", "XDG_CONFIG_DIRS")
+                or (len(parts) > 1 and all(os.path.isabs(part) for part in parts))):
+            entries = [entry for entry in parts if safe_entry(entry)]
+            if entries:
+                env[key] = os.pathsep.join(entries)
+                continue
+        elif not leaks(value):
+            continue
+        del env[key]
+    env["PWD"] = str(worktree)
+    if leaks(env["PWD"]) or any(map(leaks, argv)):
+        raise ValueError("reviewer command exposes a private path")
+    before = checkout_snapshot(worktree)
+    git_dir = Path(git("-C", str(worktree), "rev-parse", "--absolute-git-dir").stdout.strip())
+    git_before = git_snapshot(worktree, git_dir)
     start = time.monotonic()
     reason = ""
     timed_out = False
@@ -238,7 +301,7 @@ def run_reviewer(argv, send_diff, json_response, patch, worktree, timeout):
     with patch.open("rb") as diff:
         try:
             process = subprocess.Popen(
-                argv, cwd=worktree, env=git_environment(), start_new_session=True,
+                argv, cwd=worktree, env=env, start_new_session=True,
                 stdin=diff if send_diff else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
@@ -263,6 +326,19 @@ def run_reviewer(argv, send_diff, json_response, patch, worktree, timeout):
                     except subprocess.TimeoutExpired:
                         pass
 
+    created_files = []
+    try:
+        if worktree.is_symlink():
+            modified = True
+        else:
+            after = checkout_snapshot(worktree)
+            created_files = sorted(after.keys() - before.keys())
+            modified = (any(after.get(name) != value for name, value in before.items())
+                        or git_snapshot(worktree, git_dir) != git_before)
+    except OSError:
+        modified = True
+    if modified and not timed_out and exit_code != 130:
+        exit_code, reason = 1, "modified checkout"
     if exit_code == 0:
         if not stdout.strip():
             exit_code, reason = 1, "empty output"
@@ -283,7 +359,7 @@ def run_reviewer(argv, send_diff, json_response, patch, worktree, timeout):
                 exit_code, reason = 1, f"Invalid reviewer JSON response: {exc}"
     return stdout, stderr, {
         "exit": exit_code, "seconds": round(time.monotonic() - start, 3),
-        "timed_out": timed_out, "reason": reason,
+        "timed_out": timed_out, "reason": reason, "created_files": created_files,
     }
 
 
@@ -318,7 +394,22 @@ def save_result(out, destination, stdout, stderr, result):
             handle.write(contents)
 
 
-def run(args):
+def prepare_diff(fixture, directory, cache_root):
+    worktree = directory / "worktree"
+    patch = directory / "diff" / "diff.patch"
+    checkout(fixture, bare_path(cache_root, fixture), directory / "repo.git", worktree)
+    patch.parent.mkdir()
+    patch.write_bytes(fixture.patch)
+    return worktree, patch
+
+
+def print_command(fixture, name, argv, worktree, patch, send_diff):
+    stdin = f" < {shlex.quote(str(patch))}" if send_diff else ""
+    print(f"{fixture.id}/{name}: (cd {shlex.quote(str(worktree))} && {shlex.join(argv)}{stdin})")
+
+
+def run(args, *, section="review", payload="diff", prompt=PROMPT,
+        read=read_fixture, prepare=prepare_diff):
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--timeout must be a positive, finite number of seconds")
     fixtures_root = args.fixtures.resolve()
@@ -327,10 +418,10 @@ def run(args):
     selected = args.only if args.only is not None else [
         path.name for path in sorted(fixtures_root.iterdir()) if path.is_dir()
     ]
-    fixtures = [read_fixture(fixtures_root / name) for name in selected]
-    reviewers = load_reviewers(args.config, args.reviewers)
+    fixtures = [read(fixtures_root / name) for name in selected]
+    reviewers = load_reviewers(args.config, args.reviewers, section, payload)
 
-    state = Path(os.getenv("XDG_STATE_HOME") or "~/.local/state").expanduser() / "agent-workflow-evals" / "review"
+    state = Path(os.getenv("XDG_STATE_HOME") or "~/.local/state").expanduser() / "agent-workflow-evals" / section
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     out_path = (args.out or state / "runs" / f"{timestamp}-{secrets.token_hex(8)}").expanduser().absolute()
     reject_symlinks(out_path)
@@ -353,15 +444,47 @@ def run(args):
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ValueError(f"--out must be a new or empty directory: {out}")
 
+    private_dirs = repo_dirs | fixture_dirs | {out, args.fixtures.absolute()}
+    private_paths = {str(path) for path in private_dirs}
+    # macOS also exposes /private/tmp and /private/var via shorter paths.
+    private_paths.update(str(path).removeprefix("/private") for path in private_dirs
+                         if str(path).startswith(("/private/tmp/", "/private/var/")))
+
+    @contextmanager
+    def private_call():
+        root = checkout_root if args.checkout_root else None
+        created = []
+        try:
+            if root and args.dry_run:
+                for path in (*reversed(root.parents), root):
+                    if not path.exists():
+                        path.mkdir()
+                        created.append(path)
+            elif root:
+                root.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="call-", dir=root) as private:
+                directory = Path(private).resolve()
+                if any(directory.is_relative_to(path) for path in private_dirs):
+                    raise ValueError("temporary checkout overlaps private inputs or output")
+                yield directory
+        finally:
+            for path in reversed(created):
+                path.rmdir()
+
     print(f"Model calls: {len(fixtures) * len(reviewers)}", flush=True)
     if args.dry_run:
         for fixture in fixtures:
             for name, (template, send_diff, _) in reviewers.items():
-                worktree = checkout_root / "<private-call>" / "worktree"
-                patch = worktree.parent / "diff" / "diff.patch"
-                argv = reviewer_argv(template, worktree, patch)
-                stdin = f" < {shlex.quote(str(patch))}" if send_diff else ""
-                print(f"{fixture.id}/{name}: (cd {shlex.quote(str(worktree))} && {shlex.join(argv)}{stdin})")
+                if prepare is prepare_diff:
+                    # Diff previews must never fetch a repository.
+                    worktree = checkout_root / "<private-call>" / "worktree"
+                    patch = worktree.parent / "diff" / "diff.patch"
+                    print_command(fixture, name, reviewer_argv(template, worktree, patch), worktree, patch, send_diff)
+                else:
+                    with private_call() as private:
+                        worktree, patch = prepare(fixture, private)
+                        argv = reviewer_argv(template, worktree, patch, prompt, payload)
+                        print_command(fixture, name, argv, worktree, patch, send_diff)
         return
 
     out.mkdir(parents=True, exist_ok=True)
@@ -375,25 +498,26 @@ def run(args):
             destination.mkdir()
             setup_failure = ""
             for name, (template, send_diff, json_response) in reviewers.items():
-                if not setup_failure:
+                failure = setup_failure
+                if not failure:
+                    prepared = False
                     try:
-                        checkout_root.mkdir(parents=True, exist_ok=True)
-                        with tempfile.TemporaryDirectory(prefix="call-", dir=checkout_root) as private:
-                            directory = Path(private)
-                            worktree = directory / "worktree"
-                            patch = directory / "diff" / "diff.patch"
-                            checkout(fixture, bare_path(checkout_root, fixture), directory / "repo.git", worktree)
-                            patch.parent.mkdir()
-                            patch.write_bytes(fixture.patch)
-                            argv = reviewer_argv(template, worktree, patch)
+                        with private_call() as private:
+                            worktree, patch = prepare(fixture, private, checkout_root)
+                            prepared = True
+                            argv = reviewer_argv(template, worktree, patch, prompt, payload)
                             stdout, stderr, result = run_reviewer(
-                                argv, send_diff, json_response, patch, worktree, args.timeout,
+                                argv, send_diff, json_response, patch, worktree, args.timeout, private_paths,
                             )
                     except (OSError, ValueError) as exc:
-                        setup_failure = f"{fixture.id}: checkout or input preparation failed: {exc}"
-                if setup_failure:
+                        if prepared:
+                            failure = f"{name}: reviewer failed: {exc}"
+                        else:
+                            setup_failure = f"{fixture.id}: checkout or input preparation failed: {exc}"
+                            failure = setup_failure
+                if failure:
                     stdout = stderr = b""
-                    result = {"exit": 1, "timed_out": False, "seconds": 0, "reason": setup_failure}
+                    result = {"exit": 1, "timed_out": False, "seconds": 0, "reason": failure}
                 save_result(out, destination / name, stdout, stderr, result)
                 writer.writerow({
                     "fixture": fixture.id, "reviewer": name, "clean": str(fixture.clean).lower(),
@@ -404,12 +528,13 @@ def run(args):
                 sheet.flush()
                 if result["exit"] == 130 and result["reason"] == "Reviewer interrupted.":
                     raise KeyboardInterrupt
+    return out
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(runner=run, here=HERE, description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--reviewers", required=True, type=names)
-    parser.add_argument("--fixtures", type=Path, default=HERE / "fixtures")
+    parser.add_argument("--fixtures", type=Path, default=here / "fixtures")
     parser.add_argument("--only", type=names)
     parser.add_argument("--checkout-root", type=Path)
     parser.add_argument("--out", type=Path)
@@ -417,7 +542,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=900, help="seconds per reviewer (default: 900)")
     parser.add_argument("--dry-run", action="store_true")
     try:
-        run(parser.parse_args())
+        runner(parser.parse_args())
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted.\n")
     except (OSError, ValueError) as exc:

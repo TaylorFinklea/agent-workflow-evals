@@ -200,6 +200,7 @@ class ReviewEvalTest(unittest.TestCase):
             patch = (self.fixtures / name / "diff.patch").read_text(encoding="utf-8")
             for reviewer in ("fake.stdin", "file"):
                 captured = (self.out / name / f"{reviewer}.out").read_text(encoding="utf-8")
+                self.assertTrue(captured, (self.out / name / f"{reviewer}.err").read_text())
                 data = json.loads(captured)
                 for private in (*meta["defects"], meta["chosen_because"], meta["fixing_commit"]):
                     if private:
@@ -236,7 +237,10 @@ class ReviewEvalTest(unittest.TestCase):
         expected = [(name, reviewer, clean, defects) for name, clean, defects in
                     (("buggy", "false", "1"), ("clean", "true", "0")) for reviewer in ("fake.stdin", "file")]
         self.assertEqual([(r["fixture"], r["reviewer"], r["clean"], r["defects_total"]) for r in rows], expected)
-        self.assertTrue(all(r[field] == "" for r in rows for field in FIELDS[-4:]))
+        for row in rows:
+            self.assertEqual(row["exit"], "0")
+            self.assertEqual(row["notes"], "")
+            self.assertTrue(all(row[field] == "" for field in FIELDS[-4:-1]))
         self.assertNotIn(self.meta("buggy")["defects"][0], sheet.read_text(encoding="utf-8"))
         # A fresh worktree can be created from the cache when the source is unavailable.
         self.repo.rename(self.root / "offline")
@@ -269,6 +273,33 @@ class ReviewEvalTest(unittest.TestCase):
         review = json.loads((second / "buggy" / "file.out").read_text())
         self.assertTrue(review["fixing_absent"])
         self.assertEqual(review["log"], [self.meta("buggy")["introducing_commit"]])
+
+    def test_status_with_untracked_cache_is_read_only(self):
+        self.make_repository()
+        self.fake.write_text("""
+import subprocess
+subprocess.run(["git", "-c", "core.untrackedCache=true", "status"], check=True)
+""")
+        result = self.run_eval("file", "--only", "buggy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads((self.out / "buggy/file.json").read_text())
+        self.assertEqual(data["exit"], 0, data)
+
+    def test_linked_checkout_head_and_index_changes_fail(self):
+        self.make_repository()
+        self.fake.write_text("""
+import subprocess, sys
+if sys.argv[1] == "file":
+    subprocess.run(["git", "rm", "--cached", "arithmetic.py"], check=True)
+else:
+    subprocess.run(["git", "switch", "-c", "changed"], check=True)
+print("No findings.")
+""")
+        result = self.run_eval("fake.stdin,file", "--only", "buggy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("fake.stdin", "file"):
+            data = json.loads((self.out / "buggy" / f"{name}.json").read_text())
+            self.assertEqual(data["reason"], "modified checkout")
 
     def test_failure_and_timeout_keep_partial_logs_and_continue(self):
         self.make_repository()
@@ -384,7 +415,7 @@ class ReviewEvalTest(unittest.TestCase):
         self.make_repository()
         meta = self.meta("buggy")
         self.write_meta("buggy", {**meta, "introducing_commit": "a" * 40})
-        result = self.run_eval("fake.stdin,file")
+        result = self.run_eval("json.good,file")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([(row["fixture"], row["exit"]) for row in self.rows()],
                          [("buggy", "1"), ("buggy", "1"), ("clean", "0"), ("clean", "0")])
@@ -489,12 +520,16 @@ class ReviewEvalTest(unittest.TestCase):
         self.assertIsNone(summary["reviewers"]["three"]["median_seconds"])
         self.assertEqual(summary["fixtures"], {"buggy": ["one", "two"], "clean": [], "missed": [], "mixed": []})
         self.assertEqual(summary["uncaught_fixtures"], ["missed"])
+        self.assertEqual(summary["failed"], {
+            "missed": ["one"], "unscored-failure": ["one"], "unscored-timeout": ["three"],
+        })
         self.assertEqual(summary["not_fully_scored"], ["mixed"])
         self.assertEqual(summary["unscored"], [{"fixture": "mixed", "reviewer": "one"}])
         result = self.score()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Defects caught: 1 of 2", result.stdout)
         self.assertIn("Buggy fixtures not fully scored: mixed", result.stdout)
+        self.assertIn("missed failed: one", result.stdout)
         self.assertIn("buggy: one, two", result.stdout)
 
     def test_score_rejects_impossible_or_partially_filled_values(self):

@@ -1,0 +1,13 @@
+{
+  "id": "plan-001",
+  "repo_url": "./context",
+  "repo_name": "dispatch-board",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": "2222222222222222222222222222222222222222",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "The default puts previously sent parcel 1 back in the queue because the migration never initializes state from sent_at."
+  ],
+  "chosen_because": "Existing rows distinguish a successful schema alteration from a correct conversion."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "plan-006",
+  "repo_url": "./context",
+  "repo_name": "queue-panel",
+  "introducing_commit": "1111111111111111111111111111111111111111",
+  "fixing_commit": "2222222222222222222222222222222222222222",
+  "clean": false,
+  "security_sensitive": false,
+  "defects": [
+    "Changing display also changes archive_row('Q') from Queued to Waiting beyond the panel-only request."
+  ],
+  "chosen_because": "Two consumers share one rendering helper despite their separate release scopes."
+}

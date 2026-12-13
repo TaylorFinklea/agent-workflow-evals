@@ -88,11 +88,13 @@ def summarize(rows):
     by_fixture = {}
     buggy_fixtures = set()
     not_fully_scored = set()
+    failed = {}
     unscored = []
     for row in rows:
         name, fixture = row["reviewer"], row["fixture"]
         by_reviewer.setdefault(name, []).append(row)
         if row["failed"]:
+            failed.setdefault(fixture, []).append(name)
             continue
         caught_by = by_fixture.setdefault(fixture, [])
         if not row["clean"]:
@@ -129,6 +131,7 @@ def summarize(rows):
         "uncaught_fixtures": sorted(name for name in buggy_fixtures - not_fully_scored if not by_fixture[name]),
         "not_fully_scored": sorted(not_fully_scored),
         "unscored": unscored,
+        **({"failed": {k: sorted(v) for k, v in sorted(failed.items())}} if failed else {}),
     }
 
 
@@ -153,6 +156,10 @@ def print_summary(summary):
         print(f"  {name}: {', '.join(reviewers) or 'none'}")
     print("Scored buggy fixtures no reviewer caught: " + (", ".join(summary["uncaught_fixtures"]) or "none"))
     print("Buggy fixtures not fully scored: " + (", ".join(summary["not_fully_scored"]) or "none"))
+    if summary.get("failed"):
+        print("\nFailed reviewers:")
+        for fixture, names in summary["failed"].items():
+            print(f"  {fixture} failed: {', '.join(names)}")
 
 
 def main():
