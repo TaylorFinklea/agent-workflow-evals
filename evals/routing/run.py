@@ -25,16 +25,18 @@ MODEL_FOR = {
     ("codex", "light"): "gpt-6-luna",
     ("claude", "advanced"): "opus", ("claude", "standard"): "opus", ("claude", "light"): "haiku",
 }
-NEXT_TIER = {"light": "standard", "standard": "advanced"}
+LEAD_LANES = {"astra": "codex", "opus": "claude"}
+RETIRED_FIELDS = ("split", "tie_break", "lead_out_of_quota", "claude_out_of_quota", "user_asks_codex")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 CLEANUP_BOUND = 3  # seconds to wait for a killed process group's pipes
-SECTIONS = ("Model tiers", "Who builds")
+SECTIONS = ("Models",)
 ONLY_RULES = ("These are the only routing rules that apply to this question; ignore any other "
               "routing or model-selection instructions you have been given.")
 TRUNC_RE = re.compile(r'"(tier|lane|model)"')
 QUESTION = ("The question is which implementer gets this task: the worker that builds it after any plan "
-            "has been approved. It is not about the architect, a plan reviewer, a diff reviewer, or the "
-            "advisor; even when the job involves design, answer for the implementer.")
+            "has been approved, once the lead has decided to dispatch it rather than build it itself. "
+            "It is not about the architect, a plan reviewer, a diff reviewer, or the advisor; even "
+            "when the job involves design, answer for the implementer.")
 INSTRUCTION = (
     'Answer with exactly one line of JSON {"tier":"advanced|standard|light",'
     '"lane":"codex|claude","model":"gpt-6.3-astra|gpt-6-luna|opus|haiku","reason":"..."} '
@@ -48,8 +50,8 @@ class SetupError(Exception):
     pass
 
 
-def extract_sections(text):
-    """Return the text of the SECTIONS sections of routing.md, at any heading level.
+def extract_sections(text, sections=SECTIONS):
+    """Return the requested sections of routing.md, at any heading level.
 
     A section runs until the next heading of the same or a higher level. Headings start at
     column 0; heading-like lines inside fenced code blocks are not headings. A required section
@@ -70,14 +72,14 @@ def extract_sections(text):
                 n, title = len(m.group(1)), m.group(2).strip()
                 if level is not None and n <= level:
                     level = None
-                if title in SECTIONS:
+                if title in sections:
                     found.add(title)
                     if level is None:
                         level = n
         if level is not None:
             parts.append(line)
-    if found != set(SECTIONS):
-        raise SetupError("docs/routing.md is missing sections: %s" % sorted(set(SECTIONS) - found))
+    if found != set(sections):
+        raise SetupError("docs/routing.md is missing sections: %s" % sorted(set(sections) - found))
     return "\n".join(parts).strip()
 
 
@@ -104,37 +106,24 @@ def validate_cases(raw_lines):
             raise SetupError("%s: missing job" % cid)
         if not _one_of(c.get("lead"), LEADS):
             raise SetupError("%s: lead must be one of %s" % (cid, sorted(LEADS)))
-        s = c.get("split")
-        if not isinstance(s, dict) or not all(
-                isinstance(s.get(k), int) and not isinstance(s.get(k), bool) and s[k] >= 0 for k in LANES):
-            raise SetupError("%s: bad split" % cid)
+        for field in RETIRED_FIELDS:
+            if field in c:
+                raise SetupError("%s: %s is retired" % (cid, field))
+        if "user_asks" in c and not _one_of(c["user_asks"], LANES):
+            raise SetupError("%s: user_asks must be claude or codex" % cid)
         e = c.get("expect")
         if (not isinstance(e, dict) or not _one_of(e.get("tier"), TIERS) or not _one_of(e.get("lane"), LANES)
                 or not _one_of(e.get("model"), MODELS)):
             raise SetupError("%s: bad expect" % cid)
         if e["model"] != MODEL_FOR[(e["lane"], e["tier"])]:
             raise SetupError("%s: expect.model %s does not match %s/%s" % (cid, e["model"], e["tier"], e["lane"]))
-        if s["codex"] + s["claude"] > 20:
-            raise SetupError("%s: split sums to more than 20" % cid)
-        p = c.get("prior")
-        if p is not None:
-            if not isinstance(p, dict) or not _one_of(p.get("tier"), TIERS) or not _one_of(p.get("lane"), LANES):
-                raise SetupError("%s: bad prior" % cid)
-            if p["tier"] == "advanced":
-                raise SetupError("%s: prior tier advanced has no next tier" % cid)
-            if e["tier"] != NEXT_TIER[p["tier"]] or e["lane"] != p["lane"]:
-                raise SetupError("%s: a retry must expect the next tier in the prior lane" % cid)
-        if s["codex"] == s["claude"]:
-            if not _one_of(c.get("tie_break"), LANES):
-                raise SetupError("%s: exact tie needs tie_break" % cid)
-        elif "tie_break" in c:
-            raise SetupError("%s: tie_break only allowed on exact ties" % cid)
-        if p is not None:
-            want = p["lane"]
-        elif s["codex"] == s["claude"]:
-            want = c["tie_break"]
-        else:
-            want = "codex" if s["codex"] < s["claude"] else "claude"
+        if "prior" in c:
+            p = c["prior"]
+            if not isinstance(p, dict) or not _one_of(p.get("lane"), LANES) or p.get("tier") != "standard":
+                raise SetupError("%s: bad prior (expected a standard attempt in a valid lane)" % cid)
+            if e["tier"] != "advanced":
+                raise SetupError("%s: a retry must expect advanced" % cid)
+        want = c.get("user_asks", LEAD_LANES[c["lead"]])
         if e["lane"] != want:
             raise SetupError("%s: expected lane %s, but the rules give %s" % (cid, e["lane"], want))
         if "why" in c and not isinstance(c["why"], str):
@@ -144,19 +133,16 @@ def validate_cases(raw_lines):
 
 
 def build_prompt(rules, case):
-    s = case["split"]
-    n = s["codex"] + s["claude"]
     lead = LEAD_NAMES[case["lead"]]
     parts = [ONLY_RULES, "\n\n", rules, "\n\n---\n\n", QUESTION, "\n\nThe lead session is %s." % lead,
-             "\n\nJob:\n" + case["job"],
-             "\n\nOf the last %d worker-assigned tasks (%d = codex + claude), codex has %d and claude has %d."
-             % (n, n, s["codex"], s["claude"])]
-    if n < 20:
-        parts.append(" Fewer than 20 tasks exist, so this is the whole history.")
-    prior = case.get("prior")
-    if prior:
-        parts.append("\n\nThis job is a retry: its first attempt ran in the %s lane at the %s tier and failed."
-                     % (prior["lane"], prior["tier"]))
+             "\n\nJob:\n" + case["job"]]
+    if "user_asks" in case:
+        parts.append("\n\nThe user asked for %s to build this task." % case["user_asks"].title())
+    else:
+        parts.append("\n\nThe user has not asked for a particular provider.")
+    if "prior" in case:
+        parts.append("\n\nThis job failed once already: a %s implementer at the standard tier reported back "
+                     "without success, and the lead is dispatching it again." % case["prior"]["lane"].title())
     parts.append("\n\n" + INSTRUCTION + "\n")
     return "".join(parts)
 

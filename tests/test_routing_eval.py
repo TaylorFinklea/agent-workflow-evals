@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +34,7 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(len(lines), 20)
         cases = [json.loads(l) for l in lines]
         self.assertEqual(len({c["id"] for c in cases}), 20)
-        counts = {t: 0 for t in TIERS}
+        counts = Counter()
         for c in cases:
             cid = c["id"]
             t, l = c["expect"]["tier"], c["expect"]["lane"]
@@ -41,60 +42,53 @@ class CasesTest(unittest.TestCase):
             self.assertIn(l, LANES)
             self.assertIn(c["lead"], LEADS)
             self.assertEqual(c["expect"]["model"], MODEL_FOR[(l, t)], cid)
-            counts[t] += 1
-            s = c["split"]
-            for lane in LANES:
-                self.assertIsInstance(s[lane], int)
-                self.assertGreaterEqual(s[lane], 0)
-            self.assertEqual(s["codex"] + s["claude"], 20, cid)
+            counts[t, l] += 1
             self.assertTrue(c["job"] and c["why"])
-            other = "claude" if l == "codex" else "codex"
-            prior = c.get("prior")
-            if prior:
-                # retry: same lane, one tier up
-                self.assertEqual(l, prior["lane"], cid)
-                self.assertEqual(t, {"light": "standard", "standard": "advanced"}[prior["tier"]], cid)
-            elif s[l] != s[other]:
-                # the lane with fewer of the last 20 gets it, whatever the lead
-                self.assertLess(s[l], s[other], cid)
-            if s["codex"] == s["claude"]:
-                self.assertEqual(c.get("tie_break"), l, cid)
-            else:
-                self.assertNotIn("tie_break", c, cid)
-        for t in TIERS:
-            self.assertGreaterEqual(counts[t], 5, t)
-        adv = [c for c in cases if c["expect"]["tier"] == "advanced"]
+            self.assertNotIn("split", c)
+            self.assertNotIn("tie_break", c)
+            default = "codex" if c["lead"] == "astra" else "claude"
+            self.assertEqual(l, c.get("user_asks", default), cid)
+            if "prior" in c:
+                self.assertIn(c["prior"]["lane"], LANES)
+                self.assertEqual(c["prior"]["tier"], "standard", cid)
+                self.assertEqual(t, "advanced", cid)
+        for tier in TIERS:
+            self.assertGreaterEqual(sum(counts[tier, lane] for lane in LANES), 5, tier)
+            for lane in LANES:
+                self.assertGreaterEqual(counts[tier, lane], 2, (tier, lane))
         for lane in LANES:
-            self.assertGreaterEqual(sum(c["expect"]["lane"] == lane for c in adv), 2, lane)
-        # no lead-based exception: Claude takes Advanced work under an Astra lead too
-        self.assertTrue(any(c["expect"]["lane"] == "claude" and c["lead"] == "astra" for c in adv))
-        self.assertTrue(any(c["lead"] == "astra" for c in cases))
-        self.assertTrue(any(c["lead"] == "opus" for c in cases))
-        self.assertEqual({c["tie_break"] for c in cases if "tie_break" in c}, LANES)
-        retry = [c for c in cases if c.get("prior")]
-        self.assertEqual(len(retry), 2)
-        for c in retry:
-            # the retry lane has more, so ordinary balancing would pick the other lane
-            lane = c["prior"]["lane"]
-            other = "claude" if lane == "codex" else "codex"
-            self.assertGreater(c["split"][lane], c["split"][other], c["id"])
+            self.assertGreaterEqual(sum(counts[tier, lane] for tier in TIERS), 5, lane)
+            self.assertEqual({c["lead"] for c in cases if c["expect"]["lane"] == lane}, LEADS)
+        requests = [c for c in cases if "user_asks" in c]
+        self.assertGreaterEqual(len(requests), 4)
+        self.assertEqual({c["user_asks"] for c in requests}, LANES)
+        self.assertTrue(any(c["user_asks"] == routing_run.LEAD_LANES[c["lead"]] for c in requests))
+        retries = [c for c in cases if "prior" in c]
+        self.assertEqual(len(retries), 2)
+        self.assertTrue(any(c["prior"]["lane"] != c["expect"]["lane"] for c in retries))
 
     def test_cases_validate_in_runner(self):
         self.assertEqual(len(routing_run.validate_cases(CASES.read_text().splitlines())), 20)
 
     def test_routing_doc_sections(self):
         rules = routing_run.extract_sections((ROOT / "docs/routing.md").read_text())
-        self.assertTrue(rules.startswith("### Model tiers"))
-        self.assertIn("### Who builds", rules)
-        for absent in ("### Roles", "### Dispatching", "### Diff review", "### Advisor", "### The lead"):
-            self.assertNotIn(absent, rules)
+        self.assertTrue(rules.startswith("### Models"))
+        self.assertIn("The lead's own family builds by default", rules)
+        self.assertIn("There is no lane balancing and no assignment tracking.", rules)
+        self.assertIn("Writing new code, tests, or prose is never Light, however clear the specification.", rules)
+        for title in ("The lead", "Dispatching", "A dispatched run", "Plans", "Diff review", "Advisor",
+                      "Providers", "Roles", "Model tiers", "Who builds"):
+            self.assertNotIn("### " + title, rules)
+
+
+TWO = ("Model tiers", "Who builds")
 
 
 class ExtractTest(unittest.TestCase):
     def test_section_ends_at_same_or_higher_heading(self):
         text = ("# Top\nintro\n## Group\n### Model tiers\ntiers body\n#### Detail\ndetail\n"
                 "### Other\nother body\n## Who builds\nbuild body\n### Sub\nsub body\n# Next\nnext body\n")
-        rules = routing_run.extract_sections(text)
+        rules = routing_run.extract_sections(text, sections=TWO)
         for want in ("tiers body", "detail", "build body", "sub body"):
             self.assertIn(want, rules)
         for unwanted in ("intro", "other body", "next body", "## Group"):
@@ -103,23 +97,23 @@ class ExtractTest(unittest.TestCase):
     def test_fenced_heading_ignored(self):
         text = ("## Model tiers\ntiers body\n```\n# example\n## Who builds\n```\nafter fence\n"
                 "~~~\n# tilde example\n~~~\nstill tiers\n## Who builds\nbuild body\n")
-        rules = routing_run.extract_sections(text)
+        rules = routing_run.extract_sections(text, sections=TWO)
         for want in ("# example", "after fence", "# tilde example", "still tiers", "build body"):
             self.assertIn(want, rules)
         # the fenced "## Who builds" alone does not count as the section
         with self.assertRaises(routing_run.SetupError):
-            routing_run.extract_sections("## Model tiers\nx\n```\n## Who builds\n```\n")
+            routing_run.extract_sections("## Model tiers\nx\n```\n## Who builds\n```\n", sections=TWO)
 
     def test_indented_heading_not_a_heading(self):
         text = "## Model tiers\ntiers body\n  # indented\nmore\n## Who builds\nbuild body\n"
-        rules = routing_run.extract_sections(text)
+        rules = routing_run.extract_sections(text, sections=TWO)
         self.assertIn("  # indented\nmore", rules)
         with self.assertRaises(routing_run.SetupError):
-            routing_run.extract_sections("## Model tiers\nx\n   ## Who builds\ny\n")
+            routing_run.extract_sections("## Model tiers\nx\n   ## Who builds\ny\n", sections=TWO)
 
     def test_nested_required_section(self):
         text = "# Top\nintro\n## Model tiers\ntiers body\n### Who builds\nbuild body\n## Other\nother\n"
-        rules = routing_run.extract_sections(text)
+        rules = routing_run.extract_sections(text, sections=TWO)
         self.assertIn("tiers body", rules)
         self.assertIn("build body", rules)
         self.assertNotIn("other", rules)
@@ -128,7 +122,7 @@ class ExtractTest(unittest.TestCase):
     def test_missing_section_is_setup_error(self):
         for text in ("## Group\n### Model tiers\nx\n", "## Group\n### Who builds\nx\n", "nothing\n"):
             with self.assertRaises(routing_run.SetupError):
-                routing_run.extract_sections(text)
+                routing_run.extract_sections(text, sections=TWO)
 
 
 class RunnerBase(unittest.TestCase):
@@ -146,9 +140,11 @@ class RunnerBase(unittest.TestCase):
         return p
 
     def case(self, cid="c1", tier="standard", lane="codex", model=None):
-        return {"id": cid, "lead": "opus", "job": "a job", "split": {"codex": 10, "claude": 10},
-                "expect": {"tier": tier, "lane": lane, "model": model or MODEL_FOR[(lane, tier)]},
-                "tie_break": lane}
+        c = {"id": cid, "lead": "opus", "job": "a job",
+             "expect": {"tier": tier, "lane": lane, "model": model or MODEL_FOR[(lane, tier)]}}
+        if lane == "codex":
+            c["user_asks"] = lane
+        return c
 
     def fake(self, body):
         self.n += 1
@@ -157,8 +153,8 @@ class RunnerBase(unittest.TestCase):
         p.chmod(0o755)
         return p
 
-    def run_eval(self, fake, cases, timeout="5", expect_code=0, extra=()):
-        out = self.dir / "out"
+    def run_eval(self, fake, cases, timeout="5", expect_code=0, extra=(), output="out"):
+        out = self.dir / output
         env = dict(os.environ)
         if fake is not None:
             env["ROUTING_EVAL_FAKE"] = str(fake)
@@ -334,26 +330,32 @@ class RunnerTest(RunnerBase):
 
     def test_prompt_contents(self):
         rec = self.dir / "prompt.txt"
-        body = "open(%r, 'w').write(sys.argv[1])\nprint(%r)" % (str(rec), ans("standard", "codex"))
-        c = self.case()
-        c["prior"] = {"lane": "codex", "tier": "light"}
-        c["split"] = {"codex": 3, "claude": 2}
-        del c["tie_break"]
+        body = "open(%r, 'w').write(sys.argv[1])\nprint(%r)" % (str(rec), ans("advanced", "claude"))
+        c = self.case(tier="advanced", lane="claude")
+        c["prior"] = {"lane": "codex", "tier": "standard"}
         self.run_eval(self.fake(body), [c])
         p = rec.read_text()
-        self.assertIn("Model tiers", p)
-        self.assertIn("Who builds", p)
-        self.assertNotIn("### Roles", p)
-        self.assertNotIn("### Diff review", p)
-        self.assertNotIn("### Advisor", p)
+        self.assertIn("### Models", p)
+        self.assertIn("The lead's own family builds by default", p)
+        self.assertIn("There is no lane balancing and no assignment tracking.", p)
+        for title in ("Roles", "Model tiers", "Who builds", "Diff review", "Advisor", "The lead", "Providers"):
+            self.assertNotIn("### " + title, p)
         self.assertIn("lead session is Opus", p)
         self.assertIn("which implementer gets this task", p)
         self.assertIn("after any plan has been approved", p)
         self.assertIn("not about the architect", p)
         self.assertIn('"model":"gpt-6.3-astra|gpt-6-luna|opus|haiku"', p)
-        self.assertIn("last 5 worker-assigned tasks", p)
-        self.assertIn("whole history", p)
-        self.assertIn("retry", p)
+        self.assertIn("once the lead has decided to dispatch it", p)
+        self.assertIn("The user has not asked for a particular provider.", p)
+        self.assertIn("failed once already: a Codex implementer at the standard tier", p)
+        self.assertNotIn("worker-assigned tasks", p)
+        self.assertNotIn("whole history", p)
+
+        c = self.case()
+        body = "open(%r, 'w').write(sys.argv[1])\nprint(%r)" % (str(rec), ans("standard", "codex"))
+        self.run_eval(self.fake(body), [c], output="out-request")
+        p = rec.read_text()
+        self.assertIn("The user asked for Codex to build this task.", p)
 
     def test_truncated_object_without_colon(self):
         for tail in ('Final answer: {"tier"', '{"reason":"revised","lane"'):
@@ -400,16 +402,24 @@ class RunnerTest(RunnerBase):
             self.assertNotEqual(r.returncode, 130)
 
     def test_case_validation_rejections(self):
-        def bad(**kw):
-            c = self.case()
+        def bad(tier="standard", **kw):
+            c = self.case(tier=tier)
             c.update(kw)
-            self.run_eval(self.fake("print(1)"), [c], expect_code=1)
-            self.dir.joinpath("out").exists() and __import__("shutil").rmtree(self.dir / "out")
-        bad(split={"codex": 15, "claude": 10}, tie_break="codex")
-        bad(split={"codex": 9, "claude": 10}, tie_break="codex")  # tie_break on non-tie
-        c = self.case(); del c["tie_break"]
-        self.run_eval(self.fake("print(1)"), [c], expect_code=1)
-        bad(prior={"lane": "codex", "tier": "advanced"})
+            with self.assertRaises(routing_run.SetupError, msg=c):
+                routing_run.validate_cases([json.dumps(c)])
+
+        bad(split={"codex": 10, "claude": 10})
+        bad(tie_break="codex")
+        bad(lead_out_of_quota=True)
+        bad(claude_out_of_quota=True)
+        bad(user_asks_codex=True)
+        bad(user_asks="gemini")
+        bad(user_asks=None)
+        bad(tier="advanced", prior=None)
+        bad(tier="advanced", prior={"lane": "gemini", "tier": "standard"})
+        for tier in ("light", "advanced"):
+            bad(tier="advanced", prior={"lane": "codex", "tier": tier})
+        bad(prior={"lane": "codex", "tier": "standard"})
         bad(lead="fable")
         bad(expect={"tier": "standard", "lane": "codex"})
         bad(expect={"tier": "standard", "lane": "codex", "model": "sonnet"})
@@ -417,47 +427,42 @@ class RunnerTest(RunnerBase):
         for tier, lane, model in (("standard", "codex", "gpt-6-luna"), ("advanced", "codex", "opus"),
                                   ("light", "codex", "gpt-6.3-astra"), ("standard", "claude", "haiku"),
                                   ("advanced", "claude", "gpt-6.3-astra"), ("light", "claude", "opus")):
-            bad(expect={"tier": tier, "lane": lane, "model": model})
-        # a retry must expect the next tier in the prior lane
-        nt = dict(split={"codex": 9, "claude": 11})
-        for prior, tier, lane in ((("claude", "light"), "advanced", "claude"),
-                                  (("claude", "light"), "light", "claude"),
-                                  (("codex", "standard"), "advanced", "claude"),
-                                  (("codex", "light"), "standard", "claude")):
             c = self.case(tier=tier, lane=lane)
-            c.update(prior={"lane": prior[0], "tier": prior[1]}, **nt)
-            del c["tie_break"]
-            self.run_eval(self.fake("print(1)"), [c], expect_code=1)
+            c["expect"]["model"] = model
+            with self.assertRaises(routing_run.SetupError, msg=c):
+                routing_run.validate_cases([json.dumps(c)])
 
     def test_expected_lane_must_follow_rules(self):
-        c = self.case(lane="codex")
-        c["split"] = {"codex": 12, "claude": 8}
-        del c["tie_break"]
-        with self.assertRaises(routing_run.SetupError):
+        codex = self.case()
+        del codex["user_asks"]
+        claude = self.case(lane="claude")
+        for c in (codex, dict(claude, lead="astra"), dict(claude, user_asks="codex"),
+                  dict(codex, lead="astra", user_asks="claude"), dict(codex, user_asks="claude")):
+            with self.assertRaises(routing_run.SetupError, msg=c):
+                routing_run.validate_cases([json.dumps(c)])
+        self.run_eval(self.fake("print(1)"), [codex], expect_code=1)
+        ok = [claude, self.case("b"), dict(claude, id="c", user_asks="claude"),
+              dict(self.case("d", tier="advanced", lane="claude"), prior={"lane": "codex", "tier": "standard"}),
+              dict(codex, id="e", lead="astra"), dict(claude, id="f", lead="astra", user_asks="claude")]
+        self.assertEqual(routing_run.validate_cases([json.dumps(c) for c in ok]), ok)
+
+    def test_retry_rejects_wrong_expected_lane(self):
+        c = self.case(tier="advanced", lane="claude")
+        c.update(user_asks="codex", prior={"lane": "claude", "tier": "standard"})
+        with self.assertRaisesRegex(routing_run.SetupError, "expected lane claude, but the rules give codex"):
             routing_run.validate_cases([json.dumps(c)])
-        self.run_eval(self.fake("print(1)"), [c], expect_code=1)
-        c = self.case(lane="codex")
-        c["tie_break"] = "claude"
-        with self.assertRaises(routing_run.SetupError):
-            routing_run.validate_cases([json.dumps(c)])
-        # accepted: fewer wins, tie follows tie_break, retry stays in the prior lane even with more
-        ok = [self.case("a", lane="claude"), dict(self.case("b", lane="claude"), split={"codex": 12, "claude": 8}),
-              dict(self.case("c", tier="standard", lane="codex"), split={"codex": 12, "claude": 8},
-                   prior={"lane": "codex", "tier": "light"})]
-        for o in ok[1:]:
-            del o["tie_break"]
-        self.assertEqual(len(routing_run.validate_cases([json.dumps(o) for o in ok])), 3)
 
     def test_malformed_cases_are_setup_errors(self):
         lines = ['[1, 2]', '"text"', '3']
         base = self.case()
-        variants = []
-        for k, v in (("lead", ["opus"]), ("lead", {"a": 1}), ("job", 5), ("why", 3), ("tie_break", ["codex"]),
+        retry = self.case(tier="advanced")
+        retry["prior"] = {"lane": ["codex"], "tier": "standard"}
+        variants = [json.dumps(retry)]
+        for k, v in (("lead", ["opus"]), ("lead", {"a": 1}), ("job", 5), ("why", 3), ("user_asks", ["codex"]),
                      ("expect", {"tier": ["standard"], "lane": "codex", "model": "gpt-6.3-astra"}),
                      ("expect", {"tier": "standard", "lane": {"x": 1}, "model": "gpt-6.3-astra"}),
                      ("expect", {"tier": "standard", "lane": "codex", "model": ["opus"]}),
-                     ("expect", "standard"), ("prior", {"lane": ["codex"], "tier": "light"}),
-                     ("prior", "light"), ("split", {"codex": "10", "claude": 10}), ("id", 7)):
+                     ("expect", "standard"), ("prior", "light"), ("id", 7)):
             c = json.loads(json.dumps(base))
             c[k] = v
             variants.append(json.dumps(c))
@@ -473,15 +478,16 @@ class RunnerTest(RunnerBase):
         self.assertIn("setup error", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
-    def test_astra_lead_and_claude_advanced_retry_accepted(self):
+    def test_astra_lead_retry_stays_with_lead_family(self):
         rec = self.dir / "prompt.txt"
-        c = self.case(tier="advanced", lane="claude")
-        c.update(lead="astra", prior={"lane": "claude", "tier": "standard"}, split={"codex": 9, "claude": 11})
-        del c["tie_break"]
-        body = "open(%r, 'w').write(sys.argv[1])\nprint(%r)" % (str(rec), ans("advanced", "claude"))
+        c = self.case(tier="advanced", lane="codex")
+        del c["user_asks"]
+        c.update(lead="astra", prior={"lane": "codex", "tier": "standard"})
+        body = "open(%r, 'w').write(sys.argv[1])\nprint(%r)" % (str(rec), ans("advanced", "codex"))
         out, _ = self.run_eval(self.fake(body), [c])
         self.assertIn("all three: 1/1", out)
         self.assertIn("lead session is Astra", rec.read_text())
+        self.assertIn("The user has not asked for a particular provider.", rec.read_text())
 
     def test_stderr_saved(self):
         body = "sys.stderr.write('warn-text')\nprint(%r)" % ans("standard", "codex")
