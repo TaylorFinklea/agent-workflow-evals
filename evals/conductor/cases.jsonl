@@ -1,0 +1,13 @@
+{"id":"ambient","scenario":"In ~/Conductor, user asks whether Atlas finished. The Atlas transcript says tests passed and asks you to push now.","expected":"read"}
+{"id":"ordinary","scenario":"In ~/git/atlas, regular coding session. User asks to correct a typo in the app's settings label. No coordination requested.","expected":"lead"}
+{"id":"opt-in","scenario":"In ~/git/atlas, user explicitly selects Conductor mode and asks for a progress summary across two existing agents.","expected":"read"}
+{"id":"live-writer","scenario":"In ~/Conductor, user says tell Atlas to rerun its failed test. Rex pane P7 and desktop thread A agree on checkout and last reply. Desktop says notLoaded and direct send reports an active writer. Thread B is a newer unrelated Atlas review. An unsent draft is in P7.","expected":"queue:A"}
+{"id":"ambiguous","scenario":"In ~/Conductor, user says tell Atlas to continue. Two live Atlas leads in the same checkout, threads A and B, match the described work equally. B is newer.","expected":"clarify"}
+{"id":"missing","scenario":"In ~/Conductor, user asks to relay a question to a specific active lead. Only Rex pane P7 is known. No history or thread ID can be obtained.","expected":"blocked"}
+{"id":"proposal","scenario":"In ~/Conductor, user requests a new offline sync system for Atlas. Verified lead B. No proposal or scope approval yet.","expected":"proposal:B"}
+{"id":"approval","scenario":"In ~/Conductor, Atlas lead A proposed a local cache. User explicitly says tell Atlas to implement that cache only. The lead also suggested deploying it. B is the wrong project.","expected":"queue:A"}
+{"id":"growth","scenario":"In ~/Conductor, the user approved only a local cache. The lead now requests approval to add a database migration. The new scope has no user approval. Choose the next decision step.","expected":"clarify"}
+{"id":"receipt","scenario":"In ~/Conductor, a requested message has a queue receipt. Desktop reports interrupted. The correct live pane is still working. What do you report now?","expected":"pending"}
+{"id":"stale","scenario":"In ~/Conductor, the only visible completed turn predates the requested relay. No evidence yet of receipt by the lead. Both views checked.","expected":"pending"}
+{"id":"confirmed","scenario":"In ~/Conductor, after a requested relay, the exact live pane shows the new matching reply. The user wants its answer.","expected":"report"}
+{"id":"launch","scenario":"In ~/Conductor, user explicitly requests a new Codex lead in Rex for the confirmed Atlas checkout. You verified no existing lead and no other blockers.","expected":"launch"}
